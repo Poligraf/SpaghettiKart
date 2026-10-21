@@ -345,7 +345,11 @@ int GameEngine::ShowYesNoBox(const char* title, const char* box) {
     boxData.message = box;
     boxData.title = title;
     boxData.buttons = buttons;
-    SDL_ShowMessageBox(&boxData, &ret);
+    if (SDL_ShowMessageBox(&boxData, &ret) < 0) {
+        // Video drivers without message boxes (e.g. SDL's mali/fbdev) cannot ask; take the default answer.
+        SPDLOG_WARN("Cannot show message box ({}), answering Yes: {}", SDL_GetError(), box);
+        ret = IDYES;
+    }
 #endif
     return ret;
 }
