@@ -8,6 +8,9 @@
 #include <memory>
 #include <atomic>
 #include <chrono>
+#include <SDL2/SDL.h>
+#include "ship/controller/controldeck/ControlDeck.h"
+#include "ship/controller/physicaldevice/ConnectedPhysicalDeviceManager.h"
 #include <cstdlib>
 #include <cstring>
 #include "engine/World.h"
@@ -1023,6 +1026,46 @@ static void LogFramePacing(double frameMs, double gameMs, double audioWaitMs) {
     }
 }
 
+// Holding Start + Back/Select on any gamepad for gQuitComboSeconds (default 1, 0 = off) quits the game, as the
+// power button in the menu does. TV setups such as the Vero 4K+ have no keyboard, and the game has no quit option.
+static void CheckQuitCombo() {
+    using Clock = std::chrono::steady_clock;
+    static bool sHeld = false;
+    static Clock::time_point sHeldSince;
+
+    const float holdSeconds = CVarGetFloat("gQuitComboSeconds", 1.0f);
+    if (holdSeconds <= 0.0f) {
+        return;
+    }
+
+    const std::string* heldOn = nullptr;
+    auto deviceManager = Ship::Context::GetRawInstance()->GetControlDeck()->GetConnectedPhysicalDeviceManager();
+    const auto gamepads = deviceManager->GetConnectedSDLGamepadNames();
+    for (const auto& [instanceId, name] : gamepads) {
+        SDL_GameController* gamepad = SDL_GameControllerFromInstanceID(instanceId);
+        if (gamepad != nullptr && SDL_GameControllerGetButton(gamepad, SDL_CONTROLLER_BUTTON_START) &&
+            SDL_GameControllerGetButton(gamepad, SDL_CONTROLLER_BUTTON_BACK)) {
+            heldOn = &name;
+            break;
+        }
+    }
+
+    if (heldOn == nullptr) {
+        sHeld = false;
+        return;
+    }
+    if (!sHeld) {
+        sHeld = true;
+        sHeldSince = Clock::now();
+        return;
+    }
+    if (std::chrono::duration<float>(Clock::now() - sHeldSince).count() >= holdSeconds) {
+        SPDLOG_INFO("Quit combo (Start + Back) held on \"{}\", quitting", *heldOn);
+        sHeld = false;
+        Ship::Context::GetRawInstance()->GetWindow()->Close();
+    }
+}
+
 void push_frame() {
     using Clock = std::chrono::steady_clock;
     static Clock::time_point sLastFrame = Clock::now();
@@ -1129,6 +1172,7 @@ extern "C"
     gEditor.Load();
     while (WindowIsRunning()) {
         push_frame();
+        CheckQuitCombo();
     }
     CustomEngineDestroy();
     // GameEngine::Instance->ProcessFrame(push_frame);

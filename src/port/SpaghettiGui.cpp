@@ -104,11 +104,16 @@ void SpaghettiGui::DrawMenu() {
 
     ImGui::DockSpace(dockId, ImVec2(0.0f, 0.0f), ImGuiDockNodeFlags_None | ImGuiDockNodeFlags_NoDockingInCentralNode);
 
-    if (ImGui::IsKeyPressed(TOGGLE_BTN) || ImGui::IsKeyPressed(ImGuiKey_Escape) ||
-        (ImGui::IsKeyPressed(TOGGLE_PAD_BTN) && CVarGetInteger(CVAR_IMGUI_CONTROLLER_NAV, 0))) {
-        if ((ImGui::IsKeyPressed(ImGuiKey_Escape) || ImGui::IsKeyPressed(TOGGLE_PAD_BTN)) && GetMenu()) {
+    // No key repeat: a held key would toggle the menu over and over. Back with Start held is the quit combo
+    // (see CheckQuitCombo in Game.cpp), not a request for the menu.
+    const bool togglePressed = ImGui::IsKeyPressed(TOGGLE_BTN, false);
+    const bool escapePressed = ImGui::IsKeyPressed(ImGuiKey_Escape, false);
+    const bool padPressed = ImGui::IsKeyPressed(TOGGLE_PAD_BTN, false) &&
+                            !ImGui::IsKeyDown(ImGuiKey_GamepadStart) && CVarGetInteger(CVAR_IMGUI_CONTROLLER_NAV, 0);
+    if (togglePressed || escapePressed || padPressed) {
+        if ((escapePressed || padPressed) && GetMenu()) {
             GetMenu()->ToggleVisibility();
-        } else if ((ImGui::IsKeyPressed(TOGGLE_BTN) || ImGui::IsKeyPressed(TOGGLE_PAD_BTN)) && GetMenuBar()) {
+        } else if ((togglePressed || padPressed) && GetMenuBar()) {
             Gui::GetMenuBar()->ToggleVisibility();
         }
         if (wnd->IsFullscreen()) {
