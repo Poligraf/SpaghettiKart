@@ -1,18 +1,35 @@
 # =================== SSE2NEON ===================
+# Downloaded once: file(DOWNLOAD) leaves an empty file when offline. Pinned, so that rebuilds get the same header.
 set(SSE2NEON_DIR ${CMAKE_BINARY_DIR}/_deps/sse2neon)
-file(
-  DOWNLOAD
-  "https://raw.githubusercontent.com/DLTcollab/sse2neon/refs/heads/master/sse2neon.h"
-  "${SSE2NEON_DIR}/sse2neon.h")
+if(NOT EXISTS "${SSE2NEON_DIR}/sse2neon.h")
+  file(
+    DOWNLOAD
+    "https://raw.githubusercontent.com/DLTcollab/sse2neon/2272251cc3ad9cba8b8c47c4065811cfb396b802/sse2neon.h"
+    "${SSE2NEON_DIR}/sse2neon.h"
+    STATUS SSE2NEON_STATUS)
+  list(GET SSE2NEON_STATUS 0 SSE2NEON_ERROR)
+  if(SSE2NEON_ERROR)
+    file(REMOVE "${SSE2NEON_DIR}/sse2neon.h")
+    message(FATAL_ERROR "Downloading sse2neon.h failed: ${SSE2NEON_STATUS}")
+  endif()
+endif()
 
 target_include_directories(${PROJECT_NAME} PRIVATE ${SSE2NEON_DIR})
 
 # ================== SEMVER ===================
 set(SEMVER_DIR ${CMAKE_BINARY_DIR}/_deps/semver)
-file(
-  DOWNLOAD
-  "https://raw.githubusercontent.com/Neargye/semver/refs/tags/v1.0.0-rc/include/semver.hpp"
-  "${SEMVER_DIR}/semver.hpp")
+if(NOT EXISTS "${SEMVER_DIR}/semver.hpp")
+  file(
+    DOWNLOAD
+    "https://raw.githubusercontent.com/Neargye/semver/refs/tags/v1.0.0-rc/include/semver.hpp"
+    "${SEMVER_DIR}/semver.hpp"
+    STATUS SEMVER_STATUS)
+  list(GET SEMVER_STATUS 0 SEMVER_ERROR)
+  if(SEMVER_ERROR)
+    file(REMOVE "${SEMVER_DIR}/semver.hpp")
+    message(FATAL_ERROR "Downloading semver.hpp failed: ${SEMVER_STATUS}")
+  endif()
+endif()
 
 target_include_directories(${PROJECT_NAME} PRIVATE ${SEMVER_DIR})
 
