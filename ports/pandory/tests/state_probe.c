@@ -12,6 +12,7 @@ extern s8 gHUDModes;
 extern u16 gIsGamePaused;
 extern int shim_frame(void) __attribute__((weak)); /* tests/shim.c: the scripts count in these */
 extern s32 gPlayerCountSelection1;
+extern u16 gIsInQuitToMenuTransition, gQuitToMenuTransitionCounter;
 extern s32 gRaceState, gMenuSelection;
 void pandory_state_probe(void) {
     static int on = -1;
@@ -21,6 +22,14 @@ void pandory_state_probe(void) {
     if (autodrive && gGamestate == RACING && gRaceState == 3) {
         gPlayerOne->type |= PLAYER_CPU;
         if (gPlayerCountSelection1 == 2) gPlayerTwo->type |= PLAYER_CPU;
+    }
+    static int most = -1, raced; /* SPAGHETTIKART_RACE_FRAMES=n: back to the track menu after n frames of racing */
+    if (most < 0) most = getenv("SPAGHETTIKART_RACE_FRAMES") ? atoi(getenv("SPAGHETTIKART_RACE_FRAMES")) : 0;
+    if (most && gGamestate == RACING && gRaceState == 3 && !gIsInQuitToMenuTransition && ++raced >= most) {
+        raced = 0;
+        gGotoMode = COURSE_SELECT_MENU_FROM_QUIT;
+        gQuitToMenuTransitionCounter = 5;
+        gIsInQuitToMenuTransition = 1;
     }
     if (on < 0) on = getenv("SPAGHETTIKART_STATE") != NULL;
     if (!on) return;
