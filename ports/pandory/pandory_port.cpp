@@ -13,6 +13,7 @@
 
 extern "C" {
 extern int gPandorySkipPicture;    // libultraship, Fast3dWindow.cpp
+extern size_t PandoryTrimSprites(size_t maxBytes); // libultraship, interpreter.cpp
 extern int gPandoryDraws, gPandoryTris; // libultraship, gfx_opengl.cpp
 extern double gPandoryRunMs, gPandoryGuiMs, gPandorySwapMs;
 extern int32_t gGamestate;
@@ -33,6 +34,7 @@ static int env_int(const char* name, int def) {
 }
 
 static const double FRAME_MS = 1000.0 / 30.0; // the game: 30 pictures a second, 2 logic steps each
+static size_t sSpriteMax, sSpriteBytes;
 static int sSkipMost, sProfile, sPace;
 static double sDeadline, sBegin, sMark;
 static int sSkipsInRow;
@@ -61,6 +63,8 @@ static void init_once() {
     if (sSkipMost > 4) sSkipMost = 4;
     sProfile = env_int("SPAGHETTIKART_PROFILE", 0);
     sPace = env_int("SPAGHETTIKART_PACE", 1);
+    sSpriteMax = (size_t)env_int("SPAGHETTIKART_SPRITES_MB", 12) << 20;
+    fprintf(stderr, "kart sprites: at most %d MB kept\n", (int)(sSpriteMax >> 20));
     gPandoryScreens = env_int("SPAGHETTIKART_SCREENS", 0);
     fprintf(stderr, "trackside screens: %s\n", gPandoryScreens ? "live" : "off");
     fprintf(stderr, "frame skip: %s (%d in a row at most)\n", sSkipMost ? "on" : "off", sSkipMost);
@@ -110,6 +114,7 @@ static int rss_kb() {
 extern "C" void pandory_state_probe(void);
 #endif
 void pandory_frame_end(double audioWaitMs) {
+    sSpriteBytes = PandoryTrimSprites(sSpriteMax);
 #ifdef PANDORY_TEST
     pandory_state_probe();
 #endif
@@ -155,9 +160,9 @@ void pandory_frame_end(double audioWaitMs) {
             fprintf(stderr,
                     "profile: %.1f steps/s (30 = full speed), %.1f pictures/s | a frame: logic %.1f lists %.1f | a drawn picture: draw %.1f "
                     "gui %.1f present %.1f, %d draws %d triangles | sound %.1f (own thread) waited %.1f | idle %.1f worst %.0f ms | %d of %d pictures skipped | "
-                    "state %d | rss %d MB, pool %d KB\n",
+                    "state %d | rss %d MB, sprites %.1f MB, pool %d KB\n",
                     n / sec, drawn / sec, sLogic / n, sLists / n, sDraw / d, sGui / d, sSwap / d, (int)(gPandoryDraws / d), (int)(gPandoryTris / d), sAudioCpu.load() / n, sAudioWait / n,
-                    sWait / n, sBusyWorst, sSkipped, sFrames, (int)gGamestate, rss_kb() / 1024,
+                    sWait / n, sBusyWorst, sSkipped, sFrames, (int)gGamestate, rss_kb() / 1024, sSpriteBytes / 1048576.0,
                     (int)((gNextFreeMemoryAddress - gPandoryPoolStart) / 1024));
         }
         window_reset(t);

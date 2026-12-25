@@ -96,8 +96,50 @@ index af24c702..8e1569bd 100644
  };
  
  } // namespace Fast
+diff --git a/include/ship/controller/controldevice/controller/mapping/keyboard/PandoryKeys.h b/include/ship/controller/controldevice/controller/mapping/keyboard/PandoryKeys.h
+new file mode 100644
+index 00000000..59c0dd00
+--- /dev/null
++++ b/include/ship/controller/controldevice/controller/mapping/keyboard/PandoryKeys.h
+@@ -0,0 +1,22 @@
++#pragma once
++#include "KeyboardScancodes.h"
++
++namespace Ship {
++/** Pandory DX: player 2's cabinet button for one of player 1's (A-F: K-P, 1: 2, arrows: PageUp, PageDown, Home, End). */
++inline KbScancode PandoryPlayerTwoKey(KbScancode one) {
++    switch (one) {
++        case LUS_KB_A: return LUS_KB_K;
++        case LUS_KB_B: return LUS_KB_L;
++        case LUS_KB_C: return LUS_KB_M;
++        case LUS_KB_D: return LUS_KB_N;
++        case LUS_KB_E: return LUS_KB_O;
++        case LUS_KB_F: return LUS_KB_P;
++        case LUS_KB_1: return LUS_KB_2;
++        case LUS_KB_ARROWKEY_UP: return static_cast<KbScancode>(329);    // PageUp
++        case LUS_KB_ARROWKEY_DOWN: return static_cast<KbScancode>(337);  // PageDown
++        case LUS_KB_ARROWKEY_LEFT: return static_cast<KbScancode>(327);  // Home
++        case LUS_KB_ARROWKEY_RIGHT: return static_cast<KbScancode>(335); // End
++        default: return one;
++    }
++}
++} // namespace Ship
+diff --git a/include/ship/resource/Resource.h b/include/ship/resource/Resource.h
+index 5c1b7ea5..c73fe4c3 100644
+--- a/include/ship/resource/Resource.h
++++ b/include/ship/resource/Resource.h
+@@ -56,6 +56,9 @@ class IResource {
+      * @return Shared pointer to the ResourceInitData.
+      */
+     std::shared_ptr<ResourceInitData> GetInitData();
++#ifdef PANDORY
++    uint32_t mLastUsedFrame = 0; // for ResourceManager::EndFrameTrimSprites
++#endif
+ 
+   private:
+     std::shared_ptr<ResourceInitData> mInitData;
 diff --git a/include/ship/resource/ResourceManager.h b/include/ship/resource/ResourceManager.h
-index de921d6d..b36a669d 100644
+index de921d6d..ccdc1eaf 100644
 --- a/include/ship/resource/ResourceManager.h
 +++ b/include/ship/resource/ResourceManager.h
 @@ -1,5 +1,7 @@
@@ -108,7 +150,7 @@ index de921d6d..b36a669d 100644
  #include <unordered_map>
  #include <unordered_set>
  #include <string>
-@@ -152,6 +154,15 @@ class ResourceManager {
+@@ -152,6 +154,19 @@ class ResourceManager {
      std::shared_ptr<IResource> LoadResource(const ResourceIdentifier& identifier, bool loadExact = false,
                                              std::shared_ptr<ResourceInitData> initData = nullptr);
  
@@ -119,12 +161,16 @@ index de921d6d..b36a669d 100644
 +    std::shared_ptr<IResource> LoadResourceProcess(const char* name);
 +    IResource* FastFind(const char* name);
 +    IResource* FastFind(uint64_t crc);
++    // The kart sprites are 40 MB of the game's 54 MB and were kept for good once seen. Called between two frames: over
++    // maxBytes, lets go of those not used for longest. forget() is told each data address that becomes invalid.
++    void EndFrameTrimSprites(size_t maxBytes, void (*forget)(const uint8_t* data));
++    size_t SpriteBytes() { return mSpriteBytes; }
 +#endif
 +
      /**
       * @brief Loads a resource synchronously by content-hash CRC.
       * @param crc       64-bit content hash identifying the resource.
-@@ -421,6 +432,21 @@ class ResourceManager {
+@@ -421,6 +436,24 @@ class ResourceManager {
      std::unordered_map<ResourceIdentifier, std::variant<ResourceLoadError, std::shared_ptr<IResource>>,
                         ResourceIdentifierHash>
          mResourceCache;
@@ -142,6 +188,9 @@ index de921d6d..b36a669d 100644
 +    std::thread::id mFastThread;              // only this thread uses the tables
 +    std::atomic<uint32_t> mFastGeneration{ 0 }; // raised when something leaves the cache or is replaced
 +    uint32_t mFastSeen = 0;
++    std::vector<std::shared_ptr<IResource>> mSprites; // under mMutex, as is mSpriteBytes
++    std::atomic<size_t> mSpriteBytes{ 0 };
++    std::atomic<uint32_t> mFrame{ 1 };
 +#endif
      std::shared_ptr<ResourceLoader> mResourceLoader;
      std::shared_ptr<ArchiveManager> mArchiveManager;
@@ -869,9 +918,18 @@ index 15c5415f..153fea23 100644
  }
  
 diff --git a/src/fast/interpreter.cpp b/src/fast/interpreter.cpp
-index 04dff040..6508e8e3 100644
+index 04dff040..12e3c5ee 100644
 --- a/src/fast/interpreter.cpp
 +++ b/src/fast/interpreter.cpp
+@@ -1909,7 +1909,7 @@ void Interpreter::GfxSpTri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx
+         cc_options |= SHADER_OPT(TEXEL1_BLEND);
+     }
+ 
+-    ColorCombinerKey key;
++    ColorCombinerKey key = {}; // shader_id was left unset: every other triangle became a new entry, for good
+     key.combine_mode = mRdp->combine_mode;
+     key.options = cc_options;
+ 
 @@ -5050,6 +5050,20 @@ void Interpreter::StartFrame() {
          mRendersToFb = false;
      }
@@ -893,6 +951,27 @@ index 04dff040..6508e8e3 100644
      mFbActive = false;
  }
  
+@@ -5466,4 +5480,18 @@ extern "C" void gfx_register_fb_texture(const void* cpuAddr, int fbId) {
+ 
+ extern "C" void gfx_unregister_fb_texture(const void* cpuAddr) {
+     Fast::mInstance.lock().get()->UnregisterFbTexture(cpuAddr);
+-}
+\ No newline at end of file
++}
++
++#ifdef PANDORY
++// Between two frames: kart sprites over the limit are let go, and their pictures in the GPU cache with them (the next
++// sprite may get the same address). Returns the bytes in use.
++extern "C" size_t PandoryTrimSprites(size_t maxBytes) {
++    auto manager = Ship::Context::GetRawInstance()->GetResourceManager();
++    manager->EndFrameTrimSprites(maxBytes, [](const uint8_t* data) {
++        if (auto gfx = Fast::mInstance.lock()) {
++            gfx->TextureCacheDelete(data);
++        }
++    });
++    return manager->SpriteBytes();
++}
++#endif
 diff --git a/src/fast/shaders/opengl/default.shader.glsl b/src/fast/shaders/opengl/default.shader.glsl
 index 1fe86aa8..cf842edd 100644
 --- a/src/fast/shaders/opengl/default.shader.glsl
@@ -1038,13 +1117,21 @@ index d9f1e44d..a05e89ef 100644
          SPDLOG_ERROR("SDL_OpenAudio error: {}", SDL_GetError());
          return false;
 diff --git a/src/ship/controller/controldeck/ControlDeck.cpp b/src/ship/controller/controldeck/ControlDeck.cpp
-index 977721f7..e06352b9 100644
+index 977721f7..45cd531b 100644
 --- a/src/ship/controller/controldeck/ControlDeck.cpp
 +++ b/src/ship/controller/controldeck/ControlDeck.cpp
-@@ -38,6 +38,15 @@ void ControlDeck::Init(uint8_t* controllerBits) {
+@@ -38,6 +38,23 @@ void ControlDeck::Init(uint8_t* controllerBits) {
          mPorts[0]->GetConnectedController()->AddDefaultMappings(PhysicalDeviceType::Mouse);
          mPorts[0]->GetConnectedController()->AddDefaultMappings(PhysicalDeviceType::SDLGamepad);
      }
++
++#ifdef PANDORY
++    // The cabinet's second set of buttons.
++    *mControllerBits |= 1 << 1;
++    if (!mPorts[1]->GetConnectedController()->HasConfig()) {
++        mPorts[1]->GetConnectedController()->AddDefaultMappings(PhysicalDeviceType::Keyboard);
++    }
++#endif
 +
 +    // Ports 2-4 start without mappings; give them gamepad defaults when gamepads are assigned to ports automatically.
 +    if (Context::GetRawInstance()->GetConsoleVariables()->GetInteger(CVAR_PREFIX_CONTROLLERS ".AutoAssignPorts", 0)) {
@@ -1057,6 +1144,54 @@ index 977721f7..e06352b9 100644
  }
  
  bool ControlDeck::ProcessKeyboardEvent(KbEventType eventType, KbScancode scancode) {
+diff --git a/src/ship/controller/controldevice/controller/mapping/factories/AxisDirectionMappingFactory.cpp b/src/ship/controller/controldevice/controller/mapping/factories/AxisDirectionMappingFactory.cpp
+index f3b3c404..30148ccf 100644
+--- a/src/ship/controller/controldevice/controller/mapping/factories/AxisDirectionMappingFactory.cpp
++++ b/src/ship/controller/controldevice/controller/mapping/factories/AxisDirectionMappingFactory.cpp
+@@ -1,3 +1,6 @@
++#ifdef PANDORY
++#include "ship/controller/controldevice/controller/mapping/keyboard/PandoryKeys.h"
++#endif
+ #include "ship/controller/controldevice/controller/mapping/factories/AxisDirectionMappingFactory.h"
+ #include "ship/controller/controldevice/controller/mapping/keyboard/KeyboardKeyToAxisDirectionMapping.h"
+ #include "ship/controller/controldevice/controller/mapping/mouse/MouseButtonToAxisDirectionMapping.h"
+@@ -126,7 +129,11 @@ AxisDirectionMappingFactory::CreateDefaultKeyboardAxisDirectionMappings(uint8_t
+ 
+     for (const auto& [direction, scancode] : defaultsForStick) {
+         mappings.push_back(
+-            std::make_shared<KeyboardKeyToAxisDirectionMapping>(portIndex, stickIndex, direction, scancode));
++            std::make_shared<KeyboardKeyToAxisDirectionMapping>(portIndex, stickIndex, direction,
++#ifdef PANDORY
++                                                                portIndex == 1 ? PandoryPlayerTwoKey(scancode) :
++#endif
++                                                                               scancode));
+     }
+ 
+     return mappings;
+diff --git a/src/ship/controller/controldevice/controller/mapping/factories/ButtonMappingFactory.cpp b/src/ship/controller/controldevice/controller/mapping/factories/ButtonMappingFactory.cpp
+index 80879270..6fad9408 100644
+--- a/src/ship/controller/controldevice/controller/mapping/factories/ButtonMappingFactory.cpp
++++ b/src/ship/controller/controldevice/controller/mapping/factories/ButtonMappingFactory.cpp
+@@ -1,3 +1,6 @@
++#ifdef PANDORY
++#include "ship/controller/controldevice/controller/mapping/keyboard/PandoryKeys.h"
++#endif
+ #include "ship/controller/controldevice/controller/mapping/factories/ButtonMappingFactory.h"
+ #include "ship/config/ConsoleVariable.h"
+ #include "ship/utils/StringHelper.h"
+@@ -91,6 +94,12 @@ ButtonMappingFactory::CreateDefaultKeyboardButtonMappings(uint8_t portIndex, CON
+                                   ->GetDefaultKeyboardKeyToButtonMappings()[bitmask];
+ 
+     for (const auto& scancode : defaultsForBitmask) {
++#ifdef PANDORY
++        if (portIndex == 1) {
++            mappings.push_back(std::make_shared<KeyboardKeyToButtonMapping>(portIndex, bitmask, PandoryPlayerTwoKey(scancode)));
++            continue;
++        }
++#endif
+         mappings.push_back(std::make_shared<KeyboardKeyToButtonMapping>(portIndex, bitmask, scancode));
+     }
+ 
 diff --git a/src/ship/controller/controldevice/controller/mapping/sdl/SDLButtonToAnyMapping.cpp b/src/ship/controller/controldevice/controller/mapping/sdl/SDLButtonToAnyMapping.cpp
 index 907764ef..fd0dafa9 100644
 --- a/src/ship/controller/controldevice/controller/mapping/sdl/SDLButtonToAnyMapping.cpp
@@ -1121,10 +1256,20 @@ index 7f0397e2..3105a5fa 100644
  }
  } // namespace Ship
 diff --git a/src/ship/resource/ResourceManager.cpp b/src/ship/resource/ResourceManager.cpp
-index 45e72f6f..93d52b5d 100644
+index 45e72f6f..1940e263 100644
 --- a/src/ship/resource/ResourceManager.cpp
 +++ b/src/ship/resource/ResourceManager.cpp
-@@ -52,6 +52,9 @@ ResourceManager::ResourceManager() {
+@@ -10,6 +10,9 @@
+ #include "ship/Context.h"
+ 
+ namespace Ship {
++#ifdef PANDORY
++static constexpr size_t SPRITE_OVERHEAD = 600; // the objects, strings and cache entry around one sprite, roughly
++#endif
+ 
+ ResourceFilter::ResourceFilter(const std::list<std::string>& includeMasks, const std::list<std::string>& excludeMasks,
+                                const uintptr_t owner, const std::shared_ptr<Archive> parent)
+@@ -52,6 +55,9 @@ ResourceManager::ResourceManager() {
  
  void ResourceManager::Init(const std::vector<std::string>& archivePaths,
                             const std::unordered_set<uint32_t>& validHashes, int32_t reservedThreadCount) {
@@ -1134,7 +1279,21 @@ index 45e72f6f..93d52b5d 100644
      mResourceLoader = std::make_shared<ResourceLoader>();
      mArchiveManager = std::make_shared<ArchiveManager>();
      GetArchiveManager()->Init(archivePaths, validHashes);
-@@ -250,6 +253,86 @@ std::shared_ptr<IResource> ResourceManager::LoadResource(uint64_t crc, bool load
+@@ -176,6 +182,13 @@ std::shared_ptr<IResource> ResourceManager::LoadResourceProcess(const ResourceId
+         // Set the cache to the loaded resource
+         if (resource != nullptr) {
+             mResourceCache[identifier] = resource;
++#ifdef PANDORY
++            if (resource != cachedResource && identifier.Path.starts_with("textures/karts/")) {
++                resource->mLastUsedFrame = mFrame;
++                mSprites.push_back(resource);
++                mSpriteBytes += resource->GetPointerSize() + SPRITE_OVERHEAD;
++            }
++#endif
+         } else {
+             mResourceCache[identifier] = ResourceLoadError::NotFound;
+         }
+@@ -250,6 +263,118 @@ std::shared_ptr<IResource> ResourceManager::LoadResource(uint64_t crc, bool load
      return LoadResource(*hashStr, loadExact, initData);
  }
  
@@ -1179,6 +1338,7 @@ index 45e72f6f..93d52b5d 100644
 +        slot->Path = name;
 +        slot->Resource = std::move(resource);
 +    }
++    slot->Resource->mLastUsedFrame = mFrame;
 +    return slot->Resource.get();
 +}
 +
@@ -1200,7 +1360,38 @@ index 45e72f6f..93d52b5d 100644
 +        slot->Crc = crc;
 +        slot->Resource = std::move(resource);
 +    }
++    slot->Resource->mLastUsedFrame = mFrame;
 +    return slot->Resource.get();
++}
++
++void ResourceManager::EndFrameTrimSprites(size_t maxBytes, void (*forget)(const uint8_t* data)) {
++    const uint32_t now = mFrame++;
++    if (mSpriteBytes <= maxBytes || !FastUsable()) {
++        return;
++    }
++    std::vector<std::shared_ptr<IResource>> gone; // destroyed after the lock is released
++    {
++        const std::lock_guard<std::mutex> lock(mMutex);
++        std::sort(mSprites.begin(), mSprites.end(),
++                  [](const auto& a, const auto& b) { return a->mLastUsedFrame < b->mLastUsedFrame; });
++        size_t count = 0;
++        while (count < mSprites.size() && mSpriteBytes > maxBytes / 4 * 3 && mSprites[count]->mLastUsedFrame + 8 < now) {
++            auto& sprite = mSprites[count++];
++            mSpriteBytes -= sprite->GetPointerSize() + SPRITE_OVERHEAD;
++            mResourceCache.erase({ sprite->GetInitData()->Path, mDefaultCacheOwner, mDefaultCacheArchive });
++            sprite->Dirty();
++            forget((const uint8_t*)sprite->GetRawPointer());
++            gone.push_back(std::move(sprite));
++        }
++        mSprites.erase(mSprites.begin(), mSprites.begin() + count);
++    }
++    for (auto* table : { &mFastNames, &mFastCrcs }) {
++        for (auto& slot : *table) {
++            if (slot.Resource != nullptr && slot.Resource->IsDirty()) {
++                slot.Resource = nullptr;
++            }
++        }
++    }
 +}
 +
 +std::shared_ptr<IResource> ResourceManager::LoadResource(const char* name) {
@@ -1221,7 +1412,7 @@ index 45e72f6f..93d52b5d 100644
  std::variant<ResourceManager::ResourceLoadError, std::shared_ptr<IResource>>
  ResourceManager::CheckCache(const ResourceIdentifier& identifier, bool loadExact) {
      if (!loadExact && mAltAssetsEnabled && !identifier.Path.starts_with(IResource::gAltAssetPrefix)) {
-@@ -412,6 +495,9 @@ size_t ResourceManager::UnloadResource(const ResourceIdentifier& identifier) {
+@@ -412,6 +537,9 @@ size_t ResourceManager::UnloadResource(const ResourceIdentifier& identifier) {
      if (mResourceCache.contains(identifier)) {
          const std::lock_guard<std::mutex> lock(mMutex);
          mResourceCache.erase(identifier);
@@ -1231,7 +1422,7 @@ index 45e72f6f..93d52b5d 100644
      }
  
      return ret;
-@@ -424,6 +510,9 @@ size_t ResourceManager::UnloadResource(const std::string& filePath) {
+@@ -424,6 +552,9 @@ size_t ResourceManager::UnloadResource(const std::string& filePath) {
  void ResourceManager::CacheExternalResource(const std::string& filePath, std::shared_ptr<IResource> resource) {
      const std::lock_guard<std::mutex> lock(mMutex);
      mResourceCache[{ filePath, mDefaultCacheOwner, mDefaultCacheArchive }] = resource;
@@ -1241,7 +1432,7 @@ index 45e72f6f..93d52b5d 100644
  }
  
  bool ResourceManager::WriteResource(const ResourceIdentifier& identifier, const std::vector<uint8_t>& data,
-@@ -460,6 +549,9 @@ bool ResourceManager::IsAltAssetsEnabled() {
+@@ -460,6 +591,9 @@ bool ResourceManager::IsAltAssetsEnabled() {
  
  void ResourceManager::SetAltAssetsEnabled(bool isEnabled) {
      mAltAssetsEnabled = isEnabled;
@@ -1251,7 +1442,7 @@ index 45e72f6f..93d52b5d 100644
  }
  
  size_t ResourceManager::GetResourceSize(std::shared_ptr<IResource> resource) {
-@@ -511,12 +603,22 @@ void* ResourceManager::GetResourceRawPointer(std::shared_ptr<IResource> resource
+@@ -511,12 +645,22 @@ void* ResourceManager::GetResourceRawPointer(std::shared_ptr<IResource> resource
  }
  
  void* ResourceManager::GetResourceRawPointer(const char* name) {
