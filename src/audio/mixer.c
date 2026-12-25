@@ -17,7 +17,7 @@
 #pragma GCC optimize("unroll-loops")
 #endif
 
-#if defined(__SSE2__) || defined(__aarch64__)
+#if defined(__SSE2__) || defined(__aarch64__) || (defined(PANDORY) && defined(__ARM_NEON))
 #define SSE2_AVAILABLE
 #else
 #pragma message("Warning: SSE2 support is not available. Code will not compile")
@@ -25,8 +25,27 @@
 
 #if defined(__SSE2__)
 #include <emmintrin.h>
-#elif defined(__aarch64__)
+#elif defined(__aarch64__) || (defined(PANDORY) && defined(__ARM_NEON))
 #include "sse2neon.h"
+#if defined(PANDORY) && defined(__arm__)
+// sse2neon's 4 and 8 byte loads and stores let the compiler assume 4 and 8 byte alignment, which the sound buffer does not
+// have: a bus error on 32-bit ARM. These work at any address.
+static inline __m128i pandory_loadu_si64(const void* p) {
+    return vreinterpretq_s64_u8(vcombine_u8(vld1_u8((const uint8_t*) p), vdup_n_u8(0)));
+}
+static inline __m128i pandory_loadu_si32(const void* p) {
+    uint32_t v;
+    memcpy(&v, p, 4);
+    return vreinterpretq_s64_u32(vsetq_lane_u32(v, vdupq_n_u32(0), 0));
+}
+static inline void pandory_storeu_si64(void* p, __m128i a) {
+    vst1_u8((uint8_t*) p, vget_low_u8(vreinterpretq_u8_s64(a)));
+}
+#define _mm_loadu_si64(p) pandory_loadu_si64(p)
+#define _mm_loadl_epi64(p) pandory_loadu_si64(p)
+#define _mm_loadu_si32(p) pandory_loadu_si32(p)
+#define _mm_storeu_si64(p, a) pandory_storeu_si64(p, a)
+#endif
 #endif
 
 #ifdef SSE2_AVAILABLE
