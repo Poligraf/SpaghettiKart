@@ -16,17 +16,25 @@ void SDL_PumpEvents(void) {
     REAL(void (*real)(void), "SDL_PumpEvents");
     real();
     frame++;
-    const char* s = getenv("KEYS");
-    while (s && *s) {
-        int f, sc; char d;
-        if (sscanf(s, "%d:%d:%c", &f, &sc, &d) == 3 && f == frame) {
-            SDL_Event e; memset(&e, 0, sizeof e);
-            e.type = d == 'd' ? SDL_KEYDOWN : SDL_KEYUP;
-            e.key.state = d == 'd'; e.key.keysym.scancode = sc; e.key.keysym.sym = SDL_GetKeyFromScancode(sc);
-            keys[sc] = d == 'd';
-            SDL_PushEvent(&e);
+    static struct { int f, sc; char d; } *ev; /* the script, read once: reading it on every call made long runs slow */
+    static int n = -1;
+    if (n < 0) {
+        const char* s = getenv("KEYS");
+        n = 0;
+        ev = malloc((s ? strlen(s) / 4 + 2 : 1) * sizeof *ev);
+        while (s && *s) {
+            if (sscanf(s, "%d:%d:%c", &ev[n].f, &ev[n].sc, &ev[n].d) == 3) n++;
+            s = strchr(s, ';'); if (s) s++;
         }
-        s = strchr(s, ';'); if (s) s++;
+    }
+    for (int i = 0; i < n; i++) {
+        if (ev[i].f != frame) continue;
+        SDL_Event e; memset(&e, 0, sizeof e);
+        int down = ev[i].d == 'd', sc = ev[i].sc;
+        e.type = down ? SDL_KEYDOWN : SDL_KEYUP;
+        e.key.state = down; e.key.keysym.scancode = sc; e.key.keysym.sym = SDL_GetKeyFromScancode(sc);
+        keys[sc] = down;
+        SDL_PushEvent(&e);
     }
     if (getenv("LAST") && frame > atoi(getenv("LAST"))) { fprintf(stderr, "shim: last frame\n"); fflush(NULL); _exit(0); }
 }
