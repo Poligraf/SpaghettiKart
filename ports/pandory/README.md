@@ -14,6 +14,6 @@ trackside screens: reads the picture back from the GPU every frame), `SPAGHETTIK
 
 `sh build.sh device-test` is the device build with the test hooks (`tests/state_probe.c`, `tests/track_jump.cpp`).
 
-The released binary is a profile-guided build: `sh tests/shim.sh && sh pgo.sh gen && sh pgo.sh train && sh pgo.sh use` (the training plays eight races under qemu and needs `mk64.o2r` in `$DATA`). `tests/compare_builds.py` checks that two builds draw the same and compares their cost.
+The released binary is a profile-guided build: `sh tests/shim.sh && sh pgo.sh gen && sh pgo.sh train && sh pgo.sh use` (the training plays eight races under qemu and needs `mk64.o2r` in `$DATA`). `tests/compare_builds.py` checks that two builds draw the same and compares their cost (two builds round differently, so a CPU-driven race can drift apart after a while: Sherbet Land does).
 
 Tests: `tests/tracks_test.py` (every track, one or two players, PC or qemu), `tests/buttons_test.py` (every cabinet button in the real game, PC build), `tests/mixer_test.sh` (sound mixer, NEON against SSE2), `tests/shim.sh` (scripted keys, screenshots, fake GL for qemu).

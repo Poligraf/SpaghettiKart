@@ -1,4 +1,4 @@
-SPAGHETTIKART (Mario Kart 64) for the Pandory DX - TEST BUILD 2
+SPAGHETTIKART (Mario Kart 64) for the Pandory DX - TEST BUILD 3
 Upstream: https://github.com/HarbourMasters/SpaghettiKart
 OpenGL ES 2.0 renderer: https://github.com/laclaro/spaghettikart-vero4k
 
@@ -21,8 +21,8 @@ CONTROLS (both players; Select does nothing)
   Start + 4   hold Start and press button 4: quit
 
 THE TEST
-  Play a whole cup alone, then one two-player race (Game Select: 2P GAME).
-  Quit with Start + 4 and send back spaghettikart.log from the game folder.
+  A two-player race on Toad's Turnpike (2P GAME, Flower Cup, first track), then
+  quit with Start + 4 and send back spaghettikart.log from the game folder.
 
 FILES IT MAKES in the game folder
   spaghettikart.log       the log (an empty file named "nolog" turns it off)
