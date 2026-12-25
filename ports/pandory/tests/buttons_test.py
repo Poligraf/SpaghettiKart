@@ -4,13 +4,15 @@ usage: buttons_test.py <Spaghettify> <shim-host.so> <folder with mk64.o2r and sp
 import os, re, shutil, subprocess, sys, concurrent.futures as cf
 exe, shim, data, work = map(os.path.abspath, sys.argv[1:5]); what = sys.argv[5] if len(sys.argv) > 5 else "all"
 A, B, C, D, E, F, S1, S2, N, SEL, SEL2, UP, DOWN, LEFT, RIGHT = 4, 5, 6, 7, 8, 9, 30, 31, 17, 12, 38, 82, 81, 80, 79
+CFG = os.environ.get("CFG") # a settings file from an older version, to start from
 fails = []
 def ok(c, msg):
     print(("  ok   " if c else "  FAIL ") + msg)
     if not c: fails.append(msg)
-def run(name, keys, last):
+def run(name, keys, last, cfg=None):
     d = os.path.join(work, name); shutil.rmtree(d, ignore_errors=True); os.makedirs(d)
     for f in ("mk64.o2r", "spaghetti.o2r"): os.symlink(os.path.join(data, f), os.path.join(d, f))
+    if cfg: shutil.copy(cfg, os.path.join(d, "spaghettify.cfg.json"))
     env = dict(os.environ, SHIP_HOME=".", SPAGHETTIKART_WINDOW="1", SDL_VIDEODRIVER="offscreen", SDL_AUDIODRIVER="dummy", LD_PRELOAD=shim,
                SPAGHETTIKART_PACE="0", SPAGHETTIKART_FRAMESKIP="0", SPAGHETTIKART_STATE="1", LAST=str(last),
                KEYS=";".join(f"{f}:{k}:{e}" for f, k, e in keys))
@@ -65,6 +67,29 @@ def title():
     rc, st, log = run("title", tap(300, S1), 700)
     print("title:"); ok(rc == 0 and I(st[295], "menu") == 10 and I(st[690], "menu") == 11, f"Start opens the menu from the title (menu {st[295]['menu']} to {st[690]['menu']})")
 
+def race2():
+    # two players: Right on the first menu, then both choose; every one of player 2's buttons, with player 1's left alone
+    k = tap(300, S1) + tap(420, RIGHT)
+    for f in range(500, 1700, 70): k += tap(f, A) + tap(f + 20, 14)
+    K, L, M, NN, O, P, PU, PD, HOME, END = 14, 15, 16, 17, 18, 19, 75, 78, 74, 77
+    k += [(1750, K, "d"), (2450, K, "u"), (2460, L, "d"), (2530, L, "u"), (2540, K, "d")]
+    k += tap(2600, HOME, 20) + tap(2640, END, 20) + tap(2700, M, 8) + tap(2740, NN) + tap(2780, O) + tap(2820, P)
+    k += tap(2860, S2) + tap(2940, PD) + tap(2970, PU) + tap(3000, S2)
+    rc, st, log = run("race2", k, 3200, CFG)
+    print("race2:"); ok(rc == 0 and len(st) > 3100 and I(st[2440], "race") == 3, f"a two-player race runs (code {rc})")
+    if len(st) < 3100: return
+    h = lambda bit, a, b: any(H(s, "p2btn") & bit for s in at(st, a, b))
+    v = max(FL(s, "p2speed") for s in at(st, 2200, 2450)); ok(h(0x8000, 2300, 2400) and v > 2, f"player 2's button 1 accelerates ({v:.2f})")
+    a, b = FL(st[2462], "p2speed"), FL(st[2528], "p2speed"); ok(h(0x4000, 2462, 2525) and b < a * 0.6, f"button 2 brakes ({a:.2f} to {b:.2f})")
+    x = lambda key, a, b: [I(s, key) for s in at(st, a, b)]
+    ok(min(x("p2sx", 2602, 2622)) < -40 and max(x("p2sx", 2642, 2662)) > 40, "left and right steer")
+    y0 = FL(st[2698], "p2y"); hop = max(FL(s, "p2y") for s in at(st, 2700, 2720)) - y0; ok(h(0x10, 2700, 2710) and hop > 0.5, f"button 3 hops ({hop:.1f} up)")
+    ok(h(0x2000, 2740, 2748), "button 4 is the item button"); ok(h(0x0008, 2780, 2788), "button 5 is the camera button"); ok(h(0x0001, 2820, 2828), "button 6 is the map button")
+    ok(I(st[2858], "pause") == 0 and I(st[2920], "pause") != 0, "Start 2 pauses")
+    ok(min(x("p2sy", 2940, 2950)) < -40 and max(x("p2sy", 2970, 2980)) > 40, "up and down reach the pause menu")
+    ok(I(st[3100], "pause") == 0, "Start 2 goes on")
+    ok(not any(H(s, "btn") for s in at(st, 1800, 3100)), "none of them press player 1's buttons")
+
 def item():
     k = menus() + [(1500, A, "d")]
     for f in range(2300, 9000, 240): k += tap(f, LEFT, 30) + tap(f + 120, RIGHT, 20)
@@ -82,7 +107,7 @@ def quit_(name, a, b, text):
     rc, st, log = run(name, menus() + [(1500, A, "d"), (2000, A, "u"), (2100, a, "d"), (2110, b, "d")], 2400)
     print(name + ":"); ok(rc == 0 and "shim: last frame" not in log and st and 2100 < int(st.rows[-1]['p']) < 2250, f"{text} leaves the game (code {rc}, at {st.rows[-1]['p'] if st else '?'})")
 
-jobs = {"title": title, "race": race, "item": item, "quit1": lambda: quit_("quit1", S1, D, "Start + button 4"), "quit2": lambda: quit_("quit2", S2, N, "player 2's Start + button 4")}
+jobs = {"title": title, "race": race, "race2": race2, "item": item, "quit1": lambda: quit_("quit1", S1, D, "Start + button 4"), "quit2": lambda: quit_("quit2", S2, N, "player 2's Start + button 4")}
 for n, f in jobs.items():
     if what in (n, "all"): f()
 print("BUTTONS", "FAILED: " + "; ".join(fails) if fails else "OK"); sys.exit(bool(fails))

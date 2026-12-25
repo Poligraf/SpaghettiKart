@@ -10,6 +10,8 @@
    `torch o2r <rom>.z64 --additional-files meta/mods.toml` (mk64.o2r) and `torch pack assets spaghetti.o2r o2r`.
 
 Switches (environment): `SPAGHETTIKART_FRAMESKIP` (0-4, default 1), `SPAGHETTIKART_PROFILE=1`, `SPAGHETTIKART_SCREENS=1` (live
-trackside screens: reads the picture back from the GPU every frame), `SPAGHETTIKART_PACE=0` and `SPAGHETTIKART_WINDOW=1` (tests).
+trackside screens: reads the picture back from the GPU every frame), `SPAGHETTIKART_SPRITES_MB` (default 12), `SPAGHETTIKART_PACE=0` and `SPAGHETTIKART_WINDOW=1` (tests).
 
-Tests: `tests/buttons_test.py` (every cabinet button in the real game, PC build), `tests/mixer_test.sh` (sound mixer, NEON against SSE2), `tests/shim.sh` (scripted keys, screenshots, fake GL for qemu).
+`sh build.sh device-test` is the device build with the test hooks (`tests/state_probe.c`, `tests/track_jump.cpp`).
+
+Tests: `tests/tracks_test.py` (every track, one or two players, PC or qemu), `tests/buttons_test.py` (every cabinet button in the real game, PC build), `tests/mixer_test.sh` (sound mixer, NEON against SSE2), `tests/shim.sh` (scripted keys, screenshots, fake GL for qemu).

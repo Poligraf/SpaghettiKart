@@ -205,6 +205,10 @@ void setup_race(void) {
     if (gModeSelection == GRAND_PRIX) {
         gCurrentCourseId = gCupCourseOrder[gCupSelection][gCourseIndexInCup];
         // Skip for debug menu
+#ifdef PANDORY_TEST
+        extern void pandory_test_track(void);
+        pandory_test_track();
+#endif
         if (gMenuSelection != START_MENU) {
             TrackBrowser_SetTrackFromCup();
         }

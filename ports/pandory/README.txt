@@ -1,8 +1,6 @@
-SPAGHETTIKART (Mario Kart 64) for the Pandory DX - SPEED TEST BUILD
+SPAGHETTIKART (Mario Kart 64) for the Pandory DX - TEST BUILD 2
 Upstream: https://github.com/HarbourMasters/SpaghettiKart
 OpenGL ES 2.0 renderer: https://github.com/laclaro/spaghettikart-vero4k
-
-This build exists to measure the speed on the device. Expect it to be slow.
 
 YOU MUST ADD
   <card>/pandory/spaghettikart/mk64.o2r
@@ -11,20 +9,20 @@ YOU MUST ADD
 SCREEN
   640x480 (the cabinet's own), and 1280x720.
 
-CONTROLS (player 1 only in this build; Select does nothing)
+CONTROLS (both players; Select does nothing)
   Joystick    steer, move in menus
-  1 (A)       accelerate, choose in menus
-  2 (B)       brake, go back in menus
-  3 (C)       hop and drift
-  4 (D)       use item
-  5 (E)       camera
-  6 (F)       map / speed display
+  1 (A / K)   accelerate, choose in menus
+  2 (B / L)   brake, go back in menus
+  3 (C / M)   hop and drift
+  4 (D / N)   use item
+  5 (E / O)   camera
+  6 (F / P)   map / speed display
   Start       start, pause
   Start + 4   hold Start and press button 4: quit
 
 THE TEST
-  Start one Grand Prix race alone, drive for a minute, quit with Start + 4.
-  Then send back spaghettikart.log from the game folder.
+  Play a whole cup alone, then one two-player race (Game Select: 2P GAME).
+  Quit with Start + 4 and send back spaghettikart.log from the game folder.
 
 FILES IT MAKES in the game folder
   spaghettikart.log       the log (an empty file named "nolog" turns it off)
@@ -35,6 +33,7 @@ SWITCHES (in roms_pandory/scripts/spaghettikart.sh)
   SPAGHETTIKART_FRAMESKIP=1   pictures left out in a row when late (0 = none, up to 4)
   SPAGHETTIKART_SCREENS=1     live picture on the big screens beside Luigi Raceway and Wario Stadium
                               (off by default: slow)
+  SPAGHETTIKART_SPRITES_MB=12  memory for kart pictures; the longest unused are let go
   SPAGHETTIKART_PROFILE=1     timing lines in the log
 
 Built with GCC 13.3 against SDL 2.0.7. Licences: licenses/ folder.
