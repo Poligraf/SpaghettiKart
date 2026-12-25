@@ -1,0 +1,1276 @@
+diff --git a/cmake/dependencies/common.cmake b/cmake/dependencies/common.cmake
+index 80dec56e..946b4a76 100644
+--- a/cmake/dependencies/common.cmake
++++ b/cmake/dependencies/common.cmake
+@@ -52,7 +52,16 @@ endif()
+ 
+ #=================== STB ===================
+ set(STB_DIR ${CMAKE_BINARY_DIR}/_deps/stb)
+-file(DOWNLOAD "https://github.com/nothings/stb/raw/0bc88af4de5fb022db643c2d8e549a0927749354/stb_image.h" "${STB_DIR}/stb_image.h")
++# Downloaded once: file(DOWNLOAD) leaves an empty file when offline.
++if(NOT EXISTS "${STB_DIR}/stb_image.h")
++    file(DOWNLOAD "https://github.com/nothings/stb/raw/0bc88af4de5fb022db643c2d8e549a0927749354/stb_image.h"
++        "${STB_DIR}/stb_image.h" STATUS STB_STATUS)
++    list(GET STB_STATUS 0 STB_ERROR)
++    if(STB_ERROR)
++        file(REMOVE "${STB_DIR}/stb_image.h")
++        message(FATAL_ERROR "Downloading stb_image.h failed: ${STB_STATUS}")
++    endif()
++endif()
+ file(WRITE "${STB_DIR}/stb_impl.c" "#define STB_IMAGE_IMPLEMENTATION\n#include \"stb_image.h\"")
+ 
+ add_library(stb STATIC)
+diff --git a/cmake/dependencies/linux.cmake b/cmake/dependencies/linux.cmake
+index 02301f13..63ca6982 100644
+--- a/cmake/dependencies/linux.cmake
++++ b/cmake/dependencies/linux.cmake
+@@ -4,7 +4,11 @@ target_link_libraries(ImGui PUBLIC SDL2::SDL2)
+ 
+ if (USE_OPENGLES)
+     target_link_libraries(ImGui PUBLIC ${OPENGL_GLESv2_LIBRARY})
+-    add_compile_definitions(IMGUI_IMPL_OPENGL_ES3)
++    if (USE_OPENGLES2)
++        add_compile_definitions(IMGUI_IMPL_OPENGL_ES2)
++    else()
++        add_compile_definitions(IMGUI_IMPL_OPENGL_ES3)
++    endif()
+ else()
+     target_link_libraries(ImGui PUBLIC ${OPENGL_opengl_LIBRARY})
+ endif()
+diff --git a/include/fast/backends/gfx_opengl.h b/include/fast/backends/gfx_opengl.h
+index af24c702..8e1569bd 100644
+--- a/include/fast/backends/gfx_opengl.h
++++ b/include/fast/backends/gfx_opengl.h
+@@ -16,6 +16,10 @@
+ #elif __APPLE__
+ #include <SDL2/SDL.h>
+ #include <GL/glew.h>
++#elif USE_OPENGLES2
++#include <SDL2/SDL.h>
++#include <GLES2/gl2.h>
++#include <GLES2/gl2ext.h>
+ #elif USE_OPENGLES
+ #include <SDL2/SDL.h>
+ #include <GLES3/gl3.h>
+@@ -48,6 +52,7 @@ struct FramebufferOGL {
+     bool invertY;
+ 
+     GLuint fbo, clrbuf, clrbufMsaa, rbo;
++    GLenum status; // last glCheckFramebufferStatus result (GLES 2.0 diagnostics)
+ };
+ 
+ struct TextureInfo {
+@@ -113,13 +118,13 @@ class GfxRenderingAPIOGL final : public GfxRenderingAPI {
+     std::vector<TextureInfo> textures;
+     GLuint mCurrentTextureIds[SHADER_MAX_TEXTURES] = {};
+     GLuint mLastBoundTextures[SHADER_MAX_TEXTURES] = {};
+-    uint8_t mCurrentTile;
++    uint8_t mCurrentTile = 0;
+     int8_t mLastActiveTexture = -1;
+     int8_t mLastBlendEnabled = -1;
+     int8_t mLastScissorEnabled = -1;
+ 
+     std::map<std::pair<uint64_t, uint32_t>, ShaderProgram> mShaderProgramPool;
+-    ShaderProgram* mCurrentShaderProgram;
++    ShaderProgram* mCurrentShaderProgram = nullptr;
+     ShaderProgram* mLastLoadedShader = nullptr;
+ 
+     GLuint mOpenglVbo = 0;
+@@ -138,6 +143,19 @@ class GfxRenderingAPIOGL final : public GfxRenderingAPI {
+     GLuint mPixelDepthRb = 0;
+     GLuint mPixelDepthFb = 0;
+     size_t mPixelDepthRbSize = 0;
++
++#ifdef USE_OPENGLES2
++    // GLES 2.0 has no glBlitFramebuffer; framebuffer copies draw a textured quad instead.
++    void CopyRegionGLES2(int fb_src_id, int srcX0, int srcY0, int srcX1, int srcY1, int fb_dst_id, int dstX0,
++                         int dstY0, int dstX1, int dstY1);
++    GLuint mBlitProgram = 0;
++    GLuint mBlitVbo = 0;
++    GLuint mBlitScratchTex = 0;
++    // GL_EXT_multisampled_render_to_texture (Mali, Adreno, PowerVR): multisampled rendering into a plain texture,
++    // resolved implicitly by the tiler. Null when the extension is missing; MSAA then stays off.
++    PFNGLFRAMEBUFFERTEXTURE2DMULTISAMPLEEXTPROC mFramebufferTexture2DMultisample = nullptr;
++    PFNGLRENDERBUFFERSTORAGEMULTISAMPLEEXTPROC mRenderbufferStorageMultisample = nullptr;
++#endif
+ };
+ 
+ } // namespace Fast
+diff --git a/include/ship/resource/ResourceManager.h b/include/ship/resource/ResourceManager.h
+index de921d6d..b36a669d 100644
+--- a/include/ship/resource/ResourceManager.h
++++ b/include/ship/resource/ResourceManager.h
+@@ -1,5 +1,7 @@
+ #pragma once
+ 
++#include <atomic>
++#include <thread>
+ #include <unordered_map>
+ #include <unordered_set>
+ #include <string>
+@@ -152,6 +154,15 @@ class ResourceManager {
+     std::shared_ptr<IResource> LoadResource(const ResourceIdentifier& identifier, bool loadExact = false,
+                                             std::shared_ptr<ResourceInitData> initData = nullptr);
+ 
++#ifdef PANDORY
++    // The drawing thread asks for the same few hundred resources by name or hash thousands of times a second. These find
++    // one that is already loaded without building strings, a promise and a future each time; the rest goes the usual way.
++    std::shared_ptr<IResource> LoadResource(const char* name);
++    std::shared_ptr<IResource> LoadResourceProcess(const char* name);
++    IResource* FastFind(const char* name);
++    IResource* FastFind(uint64_t crc);
++#endif
++
+     /**
+      * @brief Loads a resource synchronously by content-hash CRC.
+      * @param crc       64-bit content hash identifying the resource.
+@@ -421,6 +432,21 @@ class ResourceManager {
+     std::unordered_map<ResourceIdentifier, std::variant<ResourceLoadError, std::shared_ptr<IResource>>,
+                        ResourceIdentifierHash>
+         mResourceCache;
++#ifdef PANDORY
++    struct FastSlot {
++        const void* Name = nullptr;
++        uint64_t Crc = 0;
++        std::string Path;
++        std::shared_ptr<IResource> Resource;
++    };
++    FastSlot* FastSlotFor(const char* name);
++    FastSlot* FastSlotFor(uint64_t crc);
++    bool FastUsable();
++    std::vector<FastSlot> mFastNames, mFastCrcs;
++    std::thread::id mFastThread;              // only this thread uses the tables
++    std::atomic<uint32_t> mFastGeneration{ 0 }; // raised when something leaves the cache or is replaced
++    uint32_t mFastSeen = 0;
++#endif
+     std::shared_ptr<ResourceLoader> mResourceLoader;
+     std::shared_ptr<ArchiveManager> mArchiveManager;
+     std::shared_ptr<BS::thread_pool> mThreadPool;
+diff --git a/src/CMakeLists.txt b/src/CMakeLists.txt
+index 45989b66..103e7f75 100644
+--- a/src/CMakeLists.txt
++++ b/src/CMakeLists.txt
+@@ -11,6 +11,7 @@ find_package(Python3 REQUIRED COMPONENTS Interpreter)
+ 
+ set(INCLUDE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../include)
+ option(USE_OPENGLES "Enable GLES3" OFF)
++option(USE_OPENGLES2 "Target GLES 2.0 / GLSL ES 1.00 (requires USE_OPENGLES)" OFF)
+ option(GFX_DEBUG_DISASSEMBLER "Enable libgfxd" OFF)
+ 
+ if (CMAKE_SYSTEM_NAME STREQUAL "Windows")
+@@ -120,6 +121,9 @@ if (CMAKE_SYSTEM_NAME STREQUAL "Darwin" OR CMAKE_SYSTEM_NAME STREQUAL "iOS")
+     target_link_libraries(libultraship PRIVATE ${OSX_FOUNDATION} ${OSX_AVFOUNDATION} ${METAL} ${QUARTZCORE} ${COREAUDIO} ${AUDIOTOOLBOX} ${CMAKE_DL_LIBS})
+ endif()
+ 
++# dladdr() (CrashHandler, FileDropMgr) lives in libdl on glibc < 2.34, e.g. Debian bullseye.
++target_link_libraries(libultraship PRIVATE ${CMAKE_DL_LIBS})
++
+ if (USE_OPENGLES)
+     if (CMAKE_SYSTEM_NAME STREQUAL "Android")
+         find_library(OPENGLES_LIBRARY GLESv3)
+@@ -208,6 +212,7 @@ else()
+         $<$<NOT:$<CONFIG:Debug>>:NDEBUG>
+         SPDLOG_ACTIVE_LEVEL=${SPDLOG_MIN_CUTOFF}
+         $<$<BOOL:${USE_OPENGLES}>:USE_OPENGLES>
++        $<$<BOOL:${USE_OPENGLES2}>:USE_OPENGLES2>
+         $<$<BOOL:${GFX_DEBUG_DISASSEMBLER}>:GFX_DEBUG_DISASSEMBLER>
+     )
+ endif()
+diff --git a/src/fast/Fast3dGui.cpp b/src/fast/Fast3dGui.cpp
+index 237a502a..725e218b 100644
+--- a/src/fast/Fast3dGui.cpp
++++ b/src/fast/Fast3dGui.cpp
+@@ -146,6 +146,8 @@ void Fast3dGui::ImGuiBackendInit() {
+         case WindowBackend::FAST3D_SDL_OPENGL:
+ #ifdef __APPLE__
+             ImGui_ImplOpenGL3_Init("#version 410 core");
++#elif USE_OPENGLES2
++            ImGui_ImplOpenGL3_Init("#version 100");
+ #elif USE_OPENGLES
+             ImGui_ImplOpenGL3_Init("#version 300 es");
+ #else
+diff --git a/src/fast/Fast3dWindow.cpp b/src/fast/Fast3dWindow.cpp
+index 2b77a5f2..f35a2031 100644
+--- a/src/fast/Fast3dWindow.cpp
++++ b/src/fast/Fast3dWindow.cpp
+@@ -17,6 +17,20 @@
+ 
+ #include <fstream>
+ 
++#ifdef PANDORY
++#include <time.h>
++// Set by the game's frame pace (ports/pandory/pandory_port.cpp): this picture is not drawn. And the time each part took.
++extern "C" {
++int gPandorySkipPicture;
++double gPandoryRunMs, gPandoryGuiMs, gPandorySwapMs;
++}
++static double PandoryNow() {
++    timespec t;
++    clock_gettime(CLOCK_MONOTONIC, &t);
++    return t.tv_sec * 1000.0 + t.tv_nsec / 1e6;
++}
++#endif
++
+ namespace Fast {
+ 
+ extern void GfxSetInstance(std::shared_ptr<Interpreter> gfx);
+@@ -201,6 +215,12 @@ bool Fast3dWindow::DrawAndRunGraphicsCommands(Gfx* commands, const std::unordere
+         return false;
+     }
+ 
++#ifdef PANDORY
++    if (gPandorySkipPicture) {
++        return false;
++    }
++    const double t0 = PandoryNow();
++#endif
+     auto gui = wnd->GetGui();
+     // Setup mouse state manager
+     wnd->GetMouseStateManager()->StartFrame();
+@@ -208,12 +228,26 @@ bool Fast3dWindow::DrawAndRunGraphicsCommands(Gfx* commands, const std::unordere
+     gui->StartDraw();
+     // Setup game framebuffers to match available window space
+     mInterpreter->StartFrame();
++#ifdef PANDORY
++    const double t1 = PandoryNow();
++#endif
+     // Execute the games gfx commands
+     mInterpreter->Run(commands, mtxReplacements);
++#ifdef PANDORY
++    const double t2 = PandoryNow();
++#endif
+     // Renders the game frame buffer to the final window and finishes the GUI
+     gui->EndDraw();
++#ifdef PANDORY
++    const double t3 = PandoryNow();
++#endif
+     // Finalize swap buffers
+     mInterpreter->EndFrame();
++#ifdef PANDORY
++    gPandoryGuiMs += (t1 - t0) + (t3 - t2);
++    gPandoryRunMs += t2 - t1;
++    gPandorySwapMs += PandoryNow() - t3;
++#endif
+ 
+     return true;
+ }
+diff --git a/src/fast/backends/gfx_opengl.cpp b/src/fast/backends/gfx_opengl.cpp
+index ad9b1dde..1b479de9 100644
+--- a/src/fast/backends/gfx_opengl.cpp
++++ b/src/fast/backends/gfx_opengl.cpp
+@@ -5,6 +5,7 @@
+ #include <stdbool.h>
+ #include <stdio.h>
+ 
++#include <cstring>
+ #include <map>
+ #include <unordered_map>
+ 
+@@ -28,6 +29,28 @@
+ #include "ship/config/ConsoleVariable.h"
+ 
+ namespace Fast {
++#ifdef USE_OPENGLES2
++// GLES 2.0 has no sized internal formats (the internal format must equal the pixel format)
++// and packed depth/stencil comes from GL_OES_packed_depth_stencil.
++static constexpr GLint kTexFormatRGBA = GL_RGBA;
++static constexpr GLint kTexFormatRGB = GL_RGB;
++static constexpr GLenum kDepthStencilFormat = GL_DEPTH24_STENCIL8_OES;
++#else
++static constexpr GLint kTexFormatRGBA = GL_RGBA8;
++static constexpr GLint kTexFormatRGB = GL_RGB8;
++static constexpr GLenum kDepthStencilFormat = GL_DEPTH24_STENCIL8;
++#endif
++
++static void AttachDepthStencil(GLuint rbo) {
++#ifdef USE_OPENGLES2
++    // No GL_DEPTH_STENCIL_ATTACHMENT on GLES 2.0: attach the packed buffer to both points.
++    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, rbo);
++    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, GL_RENDERBUFFER, rbo);
++#else
++    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, rbo);
++#endif
++}
++
+ int GfxRenderingAPIOGL::GetMaxTextureSize() {
+     GLint max_texture_size;
+     glGetIntegerv(GL_MAX_TEXTURE_SIZE, &max_texture_size);
+@@ -284,13 +307,23 @@ std::string GfxRenderingAPIOGL::BuildFsShader(const CCFeatures& cc_features) {
+         { "GLSL_VERSION", "#version 410 core" },
+         { "attr", "in" },
+         { "opengles", false },
++        { "gles2", false },
+         { "core_opengl", true },
+         { "texture", "texture" },
+         { "vOutColor", "vOutColor" },
++#elif defined(USE_OPENGLES2)
++        { "GLSL_VERSION", "#version 100\nprecision mediump float;" },
++        { "attr", "varying" },
++        { "opengles", false },
++        { "gles2", true },
++        { "core_opengl", false },
++        { "texture", "texture2D" },
++        { "vOutColor", "gl_FragColor" },
+ #elif defined(USE_OPENGLES)
+         { "GLSL_VERSION", "#version 300 es\nprecision mediump float;" },
+         { "attr", "in" },
+         { "opengles", true },
++        { "gles2", false },
+         { "core_opengl", false },
+         { "texture", "texture" },
+         { "vOutColor", "vOutColor" },
+@@ -298,6 +331,7 @@ std::string GfxRenderingAPIOGL::BuildFsShader(const CCFeatures& cc_features) {
+         { "GLSL_VERSION", "#version 130" },
+         { "attr", "varying" },
+         { "opengles", false },
++        { "gles2", false },
+         { "core_opengl", false },
+         { "texture", "texture2D" },
+         { "vOutColor", "gl_FragColor" },
+@@ -350,22 +384,32 @@ static std::string BuildVsShader(const CCFeatures& cc_features) {
+                                      { "o_grayscale", cc_features.opt_grayscale },
+                                      { "o_alpha", cc_features.opt_alpha },
+                                      { "o_inputs", cc_features.numInputs },
++                                     { "o_prim_depth", cc_features.opt_prim_depth },
+                                      { "update_floats", (InvokeFunc)UpdateFloats },
+ #ifdef __APPLE__
+                                      { "GLSL_VERSION", "#version 410 core" },
+                                      { "attr", "in" },
+                                      { "out", "out" },
+-                                     { "opengles", false }
++                                     { "opengles", false },
++                                     { "gles2", false }
++#elif defined(USE_OPENGLES2)
++                                     { "GLSL_VERSION", "#version 100" },
++                                     { "attr", "attribute" },
++                                     { "out", "varying" },
++                                     { "opengles", false },
++                                     { "gles2", true }
+ #elif defined(USE_OPENGLES)
+                                      { "GLSL_VERSION", "#version 300 es" },
+                                      { "attr", "in" },
+                                      { "out", "out" },
+-                                     { "opengles", true }
++                                     { "opengles", true },
++                                     { "gles2", false }
+ #else
+                                      { "GLSL_VERSION", "#version 110" },
+                                      { "attr", "attribute" },
+                                      { "out", "varying" },
+-                                     { "opengles", false }
++                                     { "opengles", false },
++                                     { "gles2", false }
+ #endif
+     };
+     processor.populate(mContext);
+@@ -419,10 +463,10 @@ ShaderProgram* GfxRenderingAPIOGL::CreateAndLoadNewShader(uint64_t shader_id0, u
+     if (!success) {
+         GLint max_length = 0;
+         glGetShaderiv(vertex_shader, GL_INFO_LOG_LENGTH, &max_length);
+-        char error_log[1024];
+-        // fprintf(stderr, "Vertex shader compilation failed\n");
+-        glGetShaderInfoLog(vertex_shader, max_length, &max_length, &error_log[0]);
+-        // fprintf(stderr, "%s\n", &error_log[0]);
++        std::vector<char> error_log(std::max(max_length, 1));
++        fprintf(stderr, "Vertex shader compilation failed\n");
++        glGetShaderInfoLog(vertex_shader, max_length, &max_length, error_log.data());
++        fprintf(stderr, "%s\n%s\n", error_log.data(), vs_buf.c_str());
+         abort();
+     }
+ 
+@@ -433,10 +477,10 @@ ShaderProgram* GfxRenderingAPIOGL::CreateAndLoadNewShader(uint64_t shader_id0, u
+     if (!success) {
+         GLint max_length = 0;
+         glGetShaderiv(fragment_shader, GL_INFO_LOG_LENGTH, &max_length);
+-        char error_log[1024];
++        std::vector<char> error_log(std::max(max_length, 1));
+         fprintf(stderr, "Fragment shader compilation failed\n");
+-        glGetShaderInfoLog(fragment_shader, max_length, &max_length, &error_log[0]);
+-        fprintf(stderr, "%s\n", &error_log[0]);
++        glGetShaderInfoLog(fragment_shader, max_length, &max_length, error_log.data());
++        fprintf(stderr, "%s\n%s\n", error_log.data(), fs_buf.c_str());
+         abort();
+     }
+ 
+@@ -444,6 +488,16 @@ ShaderProgram* GfxRenderingAPIOGL::CreateAndLoadNewShader(uint64_t shader_id0, u
+     glAttachShader(shader_program, vertex_shader);
+     glAttachShader(shader_program, fragment_shader);
+     glLinkProgram(shader_program);
++    glGetProgramiv(shader_program, GL_LINK_STATUS, &success);
++    if (!success) {
++        GLint max_length = 0;
++        glGetProgramiv(shader_program, GL_INFO_LOG_LENGTH, &max_length);
++        std::vector<char> error_log(std::max(max_length, 1));
++        fprintf(stderr, "Shader program link failed\n");
++        glGetProgramInfoLog(shader_program, max_length, &max_length, error_log.data());
++        fprintf(stderr, "%s\n", error_log.data());
++        abort();
++    }
+ 
+     size_t cnt = 0;
+ 
+@@ -578,12 +632,15 @@ void GfxRenderingAPIOGL::UploadTexture(const uint8_t* rgba32_buf, uint32_t width
+     if (width == 0 || height == 0) {
+         return;
+     }
+-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba32_buf);
++    glTexImage2D(GL_TEXTURE_2D, 0, kTexFormatRGBA, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba32_buf);
+     textures[mCurrentTextureIds[mCurrentTile]].width = width;
+     textures[mCurrentTextureIds[mCurrentTile]].height = height;
+ }
+ 
+-#ifdef USE_OPENGLES
++#ifdef USE_OPENGLES2
++// Not available on GLES 2.0. The shader already clamps clamped axes, so mirrored repeat matches.
++#define GL_MIRROR_CLAMP_TO_EDGE GL_MIRRORED_REPEAT
++#elif defined(USE_OPENGLES)
+ #define GL_MIRROR_CLAMP_TO_EDGE 0x8743
+ #endif
+ 
+@@ -650,6 +707,13 @@ void GfxRenderingAPIOGL::SetUseAlpha(bool use_alpha) {
+     }
+ }
+ 
++#ifdef PANDORY
++} // namespace Fast
++extern "C" {
++int gPandoryDraws, gPandoryTris; // for the profile line
++}
++namespace Fast {
++#endif
+ void GfxRenderingAPIOGL::DrawTriangles(float buf_vbo[], size_t buf_vbo_len, size_t buf_vbo_num_tris) {
+     if (mCurrentDepthTest != mLastDepthTest || mCurrentDepthMask != mLastDepthMask) {
+         mLastDepthTest = mCurrentDepthTest;
+@@ -700,6 +764,10 @@ void GfxRenderingAPIOGL::DrawTriangles(float buf_vbo[], size_t buf_vbo_len, size
+         }
+     }
+ 
++#ifdef PANDORY
++    gPandoryDraws++;
++    gPandoryTris += (int)buf_vbo_num_tris;
++#endif
+     SetPerDrawUniforms();
+ 
+     // printf("flushing %d tris\n", buf_vbo_num_tris);
+@@ -715,7 +783,7 @@ void GfxRenderingAPIOGL::Init() {
+     glGenBuffers(1, &mOpenglVbo);
+     glBindBuffer(GL_ARRAY_BUFFER, mOpenglVbo);
+ 
+-#if defined(__APPLE__) || defined(USE_OPENGLES)
++#if defined(__APPLE__) || (defined(USE_OPENGLES) && !defined(USE_OPENGLES2))
+     glGenVertexArrays(1, &mOpenglVao);
+     glBindVertexArray(mOpenglVao);
+ #endif
+@@ -728,6 +796,27 @@ void GfxRenderingAPIOGL::Init() {
+ 
+     mFrameBuffers.resize(1); // for the default screen buffer
+ 
++#ifdef USE_OPENGLES2
++    // No depth readback on GLES 2.0, and multisampling only through GL_EXT_multisampled_render_to_texture, which
++    // tile-based GPUs implement at little cost (the samples stay in tile memory).
++    mMaxMsaaLevel = 1;
++    const char* extensions = (const char*)glGetString(GL_EXTENSIONS);
++    const bool hasMsaaExtension =
++        extensions != nullptr && strstr(extensions, "GL_EXT_multisampled_render_to_texture") != nullptr;
++    if (hasMsaaExtension) {
++        mFramebufferTexture2DMultisample = (PFNGLFRAMEBUFFERTEXTURE2DMULTISAMPLEEXTPROC)SDL_GL_GetProcAddress(
++            "glFramebufferTexture2DMultisampleEXT");
++        mRenderbufferStorageMultisample = (PFNGLRENDERBUFFERSTORAGEMULTISAMPLEEXTPROC)SDL_GL_GetProcAddress(
++            "glRenderbufferStorageMultisampleEXT");
++        if (mFramebufferTexture2DMultisample != nullptr && mRenderbufferStorageMultisample != nullptr) {
++            glGetIntegerv(GL_MAX_SAMPLES_EXT, &mMaxMsaaLevel);
++        }
++    }
++    SPDLOG_WARN("GLES 2.0 renderer {}: multisampled render-to-texture {}, entry points {}/{}, up to {}x",
++                (const char*)glGetString(GL_RENDERER), hasMsaaExtension ? "available" : "missing",
++                mFramebufferTexture2DMultisample != nullptr, mRenderbufferStorageMultisample != nullptr,
++                mMaxMsaaLevel);
++#else
+     glGenRenderbuffers(1, &mPixelDepthRb);
+     glBindRenderbuffer(GL_RENDERBUFFER, mPixelDepthRb);
+     glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8, 1, 1);
+@@ -741,6 +830,7 @@ void GfxRenderingAPIOGL::Init() {
+     mPixelDepthRbSize = 1;
+ 
+     glGetIntegerv(GL_MAX_SAMPLES, &mMaxMsaaLevel);
++#endif
+ }
+ 
+ void GfxRenderingAPIOGL::OnResize() {
+@@ -752,6 +842,13 @@ void GfxRenderingAPIOGL::StartFrame() {
+ 
+ void GfxRenderingAPIOGL::EndFrame() {
+     glFlush();
++#ifdef USE_OPENGLES2
++    // GLES 2.0 drivers fail quietly (black output); log the first errors so it can be diagnosed.
++    static int sErrorsLogged = 0;
++    for (GLenum err; sErrorsLogged < 20 && (err = glGetError()) != GL_NO_ERROR; sErrorsLogged++) {
++        SPDLOG_ERROR("GL error 0x{:04x} in frame {}", err, mFrameCount);
++    }
++#endif
+ }
+ 
+ void GfxRenderingAPIOGL::FinishRender() {
+@@ -761,9 +858,14 @@ int GfxRenderingAPIOGL::CreateFramebuffer() {
+     GLuint clrbuf;
+     glGenTextures(1, &clrbuf);
+     glBindTexture(GL_TEXTURE_2D, clrbuf);
+-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB8, 1, 1, 0, GL_RGB, GL_UNSIGNED_BYTE, NULL);
++    glTexImage2D(GL_TEXTURE_2D, 0, kTexFormatRGB, 1, 1, 0, GL_RGB, GL_UNSIGNED_BYTE, NULL);
+     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
++#ifdef USE_OPENGLES2
++    // Framebuffer sizes are rarely powers of two; GLES 2.0 only guarantees NPOT sampling with clamped wrapping.
++    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
++    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
++#endif
+     glBindTexture(GL_TEXTURE_2D, 0);
+ 
+     GLuint clrbufMsaa;
+@@ -772,7 +874,7 @@ int GfxRenderingAPIOGL::CreateFramebuffer() {
+     GLuint rbo;
+     glGenRenderbuffers(1, &rbo);
+     glBindRenderbuffer(GL_RENDERBUFFER, rbo);
+-    glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8, 1, 1);
++    glRenderbufferStorage(GL_RENDERBUFFER, kDepthStencilFormat, 1, 1);
+     glBindRenderbuffer(GL_RENDERBUFFER, 0);
+ 
+     GLuint fbo;
+@@ -804,14 +906,23 @@ void GfxRenderingAPIOGL::UpdateFramebufferParameters(int fb_id, uint32_t width,
+         if (fb.width != width || fb.height != height || fb.msaa_level != msaa_level) {
+             if (msaa_level <= 1) {
+                 glBindTexture(GL_TEXTURE_2D, fb.clrbuf);
+-                glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB8, width, height, 0, GL_RGB, GL_UNSIGNED_BYTE, NULL);
++                glTexImage2D(GL_TEXTURE_2D, 0, kTexFormatRGB, width, height, 0, GL_RGB, GL_UNSIGNED_BYTE, NULL);
+                 glBindTexture(GL_TEXTURE_2D, 0);
+                 glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, fb.clrbuf, 0);
+             } else {
++#ifdef USE_OPENGLES2
++                // Render to the colour texture multisampled; it holds the resolved image once rendering ends.
++                glBindTexture(GL_TEXTURE_2D, fb.clrbuf);
++                glTexImage2D(GL_TEXTURE_2D, 0, kTexFormatRGB, width, height, 0, GL_RGB, GL_UNSIGNED_BYTE, NULL);
++                glBindTexture(GL_TEXTURE_2D, 0);
++                mFramebufferTexture2DMultisample(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, fb.clrbuf, 0,
++                                                 msaa_level);
++#else
+                 glBindRenderbuffer(GL_RENDERBUFFER, fb.clrbufMsaa);
+                 glRenderbufferStorageMultisample(GL_RENDERBUFFER, msaa_level, GL_RGB8, width, height);
+                 glBindRenderbuffer(GL_RENDERBUFFER, 0);
+                 glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, fb.clrbufMsaa);
++#endif
+             }
+         }
+ 
+@@ -819,18 +930,37 @@ void GfxRenderingAPIOGL::UpdateFramebufferParameters(int fb_id, uint32_t width,
+             (fb.width != width || fb.height != height || fb.msaa_level != msaa_level || !fb.has_depth_buffer)) {
+             glBindRenderbuffer(GL_RENDERBUFFER, fb.rbo);
+             if (msaa_level <= 1) {
+-                glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8, width, height);
++                glRenderbufferStorage(GL_RENDERBUFFER, kDepthStencilFormat, width, height);
+             } else {
++#ifdef USE_OPENGLES2
++                mRenderbufferStorageMultisample(GL_RENDERBUFFER, msaa_level, kDepthStencilFormat, width, height);
++#else
+                 glRenderbufferStorageMultisample(GL_RENDERBUFFER, msaa_level, GL_DEPTH24_STENCIL8, width, height);
++#endif
+             }
+             glBindRenderbuffer(GL_RENDERBUFFER, 0);
+         }
+ 
+         if (!fb.has_depth_buffer && has_depth_buffer) {
+-            glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, fb.rbo);
++            AttachDepthStencil(fb.rbo);
+         } else if (fb.has_depth_buffer && !has_depth_buffer) {
+-            glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, 0);
++            AttachDepthStencil(0);
+         }
++
++#ifdef USE_OPENGLES2
++        const GLenum status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
++        if (status != fb.status || status == 0 || fb.width != width || fb.height != height ||
++            fb.msaa_level != msaa_level) {
++            if (status == GL_FRAMEBUFFER_COMPLETE) {
++                SPDLOG_INFO("Framebuffer {} complete: {}x{}, depth {}, {}x MSAA", fb_id, width, height,
++                            has_depth_buffer, msaa_level);
++            } else {
++                SPDLOG_ERROR("Framebuffer {} incomplete (0x{:04x}): {}x{}, depth {}, {}x MSAA", fb_id, status,
++                             width, height, has_depth_buffer, msaa_level);
++            }
++            fb.status = status;
++        }
++#endif
+     }
+ 
+     fb.width = width;
+@@ -884,9 +1014,169 @@ void GfxRenderingAPIOGL::ClearDepthRegion(int x, int y, int w, int h) {
+     }
+ }
+ 
++#ifdef USE_OPENGLES2
++static GLuint CompileBlitShader(GLenum type, const char* source) {
++    GLuint shader = glCreateShader(type);
++    glShaderSource(shader, 1, &source, nullptr);
++    glCompileShader(shader);
++    GLint success;
++    glGetShaderiv(shader, GL_COMPILE_STATUS, &success);
++    if (!success) {
++        char error_log[1024];
++        glGetShaderInfoLog(shader, sizeof(error_log), nullptr, error_log);
++        fprintf(stderr, "Blit shader compilation failed\n%s\n", error_log);
++        abort();
++    }
++    return shader;
++}
++
++// Copies the rectangle (srcX0, srcY0)-(srcX1, srcY1) of one framebuffer onto (dstX0, dstY0)-(dstX1, dstY1) of
++// another, with glBlitFramebuffer semantics (bottom-left origin, swapped coordinates flip the image).
++// The caller handles the scissor test, as it does around glBlitFramebuffer.
++void GfxRenderingAPIOGL::CopyRegionGLES2(int fb_src_id, int srcX0, int srcY0, int srcX1, int srcY1, int fb_dst_id,
++                                         int dstX0, int dstY0, int dstX1, int dstY1) {
++    const FramebufferOGL& src = mFrameBuffers[fb_src_id];
++    const FramebufferOGL& dst = mFrameBuffers[fb_dst_id];
++
++    if (mBlitProgram == 0) {
++        static const char* vs = "attribute vec2 aPos;\n"
++                                "attribute vec2 aUv;\n"
++                                "varying vec2 vUv;\n"
++                                "void main() {\n"
++                                "    vUv = aUv;\n"
++                                "    gl_Position = vec4(aPos, 0.0, 1.0);\n"
++                                "}\n";
++        static const char* fs = "precision mediump float;\n"
++                                "uniform sampler2D uTex;\n"
++                                "varying vec2 vUv;\n"
++                                "void main() {\n"
++                                "    gl_FragColor = texture2D(uTex, vUv);\n"
++                                "}\n";
++        mBlitProgram = glCreateProgram();
++        glAttachShader(mBlitProgram, CompileBlitShader(GL_VERTEX_SHADER, vs));
++        glAttachShader(mBlitProgram, CompileBlitShader(GL_FRAGMENT_SHADER, fs));
++        glBindAttribLocation(mBlitProgram, 0, "aPos");
++        glBindAttribLocation(mBlitProgram, 1, "aUv");
++        glLinkProgram(mBlitProgram);
++        glUseProgram(mBlitProgram);
++        glUniform1i(glGetUniformLocation(mBlitProgram, "uTex"), 0);
++
++        glGenBuffers(1, &mBlitVbo);
++
++        glActiveTexture(GL_TEXTURE0);
++        glGenTextures(1, &mBlitScratchTex);
++        glBindTexture(GL_TEXTURE_2D, mBlitScratchTex);
++        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
++        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
++        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
++        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
++    }
++
++    glActiveTexture(GL_TEXTURE0);
++
++    GLuint srcTex;
++    float u0, v0, u1, v1;
++    if (fb_src_id == 0) {
++        // The window surface has no texture to sample: copy the region into a scratch texture first.
++        const int x = std::min(srcX0, srcX1);
++        const int y = std::min(srcY0, srcY1);
++        const int w = std::abs(srcX1 - srcX0);
++        const int h = std::abs(srcY1 - srcY0);
++        if (w == 0 || h == 0) {
++            glBindTexture(GL_TEXTURE_2D, mLastBoundTextures[0]);
++            glActiveTexture(GL_TEXTURE0 + std::max<int>(mLastActiveTexture, 0));
++            return;
++        }
++        glBindFramebuffer(GL_FRAMEBUFFER, 0);
++        glBindTexture(GL_TEXTURE_2D, mBlitScratchTex);
++        glCopyTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, x, y, w, h, 0);
++        srcTex = mBlitScratchTex;
++        u0 = (float)(srcX0 - x) / w;
++        u1 = (float)(srcX1 - x) / w;
++        v0 = (float)(srcY0 - y) / h;
++        v1 = (float)(srcY1 - y) / h;
++    } else {
++        srcTex = src.clrbuf;
++        u0 = (float)srcX0 / src.width;
++        u1 = (float)srcX1 / src.width;
++        v0 = (float)srcY0 / src.height;
++        v1 = (float)srcY1 / src.height;
++    }
++
++    const float x0 = 2.0f * dstX0 / dst.width - 1.0f;
++    const float x1 = 2.0f * dstX1 / dst.width - 1.0f;
++    const float y0 = 2.0f * dstY0 / dst.height - 1.0f;
++    const float y1 = 2.0f * dstY1 / dst.height - 1.0f;
++    const float quad[] = {
++        x0, y0, u0, v0, x1, y0, u1, v0, x0, y1, u0, v1, x1, y1, u1, v1,
++    };
++
++    // Save the state the game renderer relies on (the cached state in mLast* stays valid).
++    GLint prevViewport[4];
++    glGetIntegerv(GL_VIEWPORT, prevViewport);
++    const GLboolean depthTest = glIsEnabled(GL_DEPTH_TEST);
++    const GLboolean blend = glIsEnabled(GL_BLEND);
++    const GLboolean cullFace = glIsEnabled(GL_CULL_FACE);
++    if (mLastLoadedShader != nullptr) {
++        for (unsigned int i = 0; i < mLastLoadedShader->numAttribs; i++) {
++            if (mLastLoadedShader->attribLocations[i] >= 0) {
++                glDisableVertexAttribArray(mLastLoadedShader->attribLocations[i]);
++            }
++        }
++    }
++
++    glBindFramebuffer(GL_FRAMEBUFFER, dst.fbo);
++    glViewport(0, 0, dst.width, dst.height);
++    glDisable(GL_DEPTH_TEST);
++    glDisable(GL_BLEND);
++    glDisable(GL_CULL_FACE);
++
++    glUseProgram(mBlitProgram);
++    glBindTexture(GL_TEXTURE_2D, srcTex);
++    glBindBuffer(GL_ARRAY_BUFFER, mBlitVbo);
++    glBufferData(GL_ARRAY_BUFFER, sizeof(quad), quad, GL_STREAM_DRAW);
++    glEnableVertexAttribArray(0);
++    glEnableVertexAttribArray(1);
++    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), (void*)0);
++    glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), (void*)(2 * sizeof(float)));
++    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
++    glDisableVertexAttribArray(0);
++    glDisableVertexAttribArray(1);
++
++    // Restore it.
++    glBindBuffer(GL_ARRAY_BUFFER, mOpenglVbo);
++    if (mLastLoadedShader != nullptr) {
++        glUseProgram(mLastLoadedShader->openglProgramId);
++        VertexArraySetAttribs(mLastLoadedShader);
++    }
++    glBindTexture(GL_TEXTURE_2D, mLastBoundTextures[0]);
++    glActiveTexture(GL_TEXTURE0 + std::max<int>(mLastActiveTexture, 0));
++    glViewport(prevViewport[0], prevViewport[1], prevViewport[2], prevViewport[3]);
++    if (depthTest) {
++        glEnable(GL_DEPTH_TEST);
++    }
++    if (blend) {
++        glEnable(GL_BLEND);
++    }
++    if (cullFace) {
++        glEnable(GL_CULL_FACE);
++    }
++}
++#endif
++
+ void GfxRenderingAPIOGL::ResolveMSAAColorBuffer(int fb_id_target, int fb_id_source) {
+     FramebufferOGL& fb_dst = mFrameBuffers[fb_id_target];
+     FramebufferOGL& fb_src = mFrameBuffers[fb_id_source];
++#ifdef USE_OPENGLES2
++    // Multisampled framebuffers render into a texture that is resolved implicitly, so this is a plain copy.
++    if (mLastScissorEnabled != 0) {
++        mLastScissorEnabled = 0;
++        glDisable(GL_SCISSOR_TEST);
++    }
++    CopyRegionGLES2(fb_id_source, 0, 0, fb_src.width, fb_src.height, fb_id_target, 0, 0, fb_dst.width,
++                    fb_dst.height);
++    glBindFramebuffer(GL_FRAMEBUFFER, mFrameBuffers[mCurrentFrameBuffer].fbo);
++#else
+     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, fb_dst.fbo);
+     glBindFramebuffer(GL_READ_FRAMEBUFFER, fb_src.fbo);
+ 
+@@ -899,6 +1189,7 @@ void GfxRenderingAPIOGL::ResolveMSAAColorBuffer(int fb_id_target, int fb_id_sour
+     glBlitFramebuffer(0, 0, fb_src.width, fb_src.height, 0, 0, fb_dst.width, fb_dst.height, GL_COLOR_BUFFER_BIT,
+                       GL_NEAREST);
+     glBindFramebuffer(GL_FRAMEBUFFER, mCurrentFrameBuffer);
++#endif
+ 
+     if (mLastScissorEnabled != 1) {
+         mLastScissorEnabled = 1;
+@@ -950,6 +1241,10 @@ void GfxRenderingAPIOGL::CopyFramebuffer(int fb_dst_id, int fb_src_id, int srcX0
+         glDisable(GL_SCISSOR_TEST);
+     }
+ 
++#ifdef USE_OPENGLES2
++    CopyRegionGLES2(fb_src_id, srcX0, srcY0, srcX1, srcY1, fb_dst_id, dstX0, dstY0, dstX1, dstY1);
++    glBindFramebuffer(GL_FRAMEBUFFER, mFrameBuffers[mCurrentFrameBuffer].fbo);
++#else
+     // For msaa enabled buffers we can't perform a scaled blit to a simple sample buffer
+     // First do an unscaled blit to a msaa resolved buffer
+     if (src.height != dst.height && src.width != dst.width && src.msaa_level > 1) {
+@@ -988,6 +1283,7 @@ void GfxRenderingAPIOGL::CopyFramebuffer(int fb_dst_id, int fb_src_id, int srcX0
+     glBindFramebuffer(GL_FRAMEBUFFER, mFrameBuffers[mCurrentFrameBuffer].fbo);
+ 
+     glReadBuffer(GL_BACK);
++#endif
+ 
+     if (mLastScissorEnabled != 1) {
+         mLastScissorEnabled = 1;
+@@ -1024,6 +1320,13 @@ std::unordered_map<std::pair<float, float>, uint16_t, hash_pair_ff>
+ GfxRenderingAPIOGL::GetPixelDepth(int fb_id, const std::set<std::pair<float, float>>& coordinates) {
+     std::unordered_map<std::pair<float, float>, uint16_t, hash_pair_ff> res;
+ 
++#ifdef USE_OPENGLES2
++    // Depth buffers cannot be read back on GLES 2.0; report the far plane (nothing occluded).
++    for (const auto& coord : coordinates) {
++        res.emplace(coord, 0xFFFC);
++    }
++    return res;
++#else
+     FramebufferOGL& fb = mFrameBuffers[fb_id];
+ 
+     // When looking up one value and the framebuffer is single-sampled, we can read pixels directly
+@@ -1045,7 +1348,7 @@ GfxRenderingAPIOGL::GetPixelDepth(int fb_id, const std::set<std::pair<float, flo
+             glDeleteRenderbuffers(1, &mPixelDepthRb);
+             glGenRenderbuffers(1, &mPixelDepthRb);
+             glBindRenderbuffer(GL_RENDERBUFFER, mPixelDepthRb);
+-            glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8, coordinates.size(), 1);
++            glRenderbufferStorage(GL_RENDERBUFFER, kDepthStencilFormat, coordinates.size(), 1);
+             glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, mPixelDepthRb);
+             glBindRenderbuffer(GL_RENDERBUFFER, 0);
+ 
+@@ -1087,6 +1390,7 @@ GfxRenderingAPIOGL::GetPixelDepth(int fb_id, const std::set<std::pair<float, flo
+     glBindFramebuffer(GL_FRAMEBUFFER, mCurrentFrameBuffer);
+ 
+     return res;
++#endif
+ }
+ 
+ void GfxRenderingAPIOGL::SetTextureFilter(FilteringMode mode) {
+diff --git a/src/fast/backends/gfx_sdl2.cpp b/src/fast/backends/gfx_sdl2.cpp
+index 15c5415f..153fea23 100644
+--- a/src/fast/backends/gfx_sdl2.cpp
++++ b/src/fast/backends/gfx_sdl2.cpp
+@@ -350,6 +350,10 @@ void GfxWindowBackendSDL2::Init(const char* gameName, const char* gfxApiName, bo
+     SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
+     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 4);
+     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 1);
++#elif defined(USE_OPENGLES2)
++    SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
++    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 2);
++    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
+ #endif
+ 
+ #ifdef _WIN32
+@@ -414,6 +418,12 @@ void GfxWindowBackendSDL2::Init(const char* gameName, const char* gfxApiName, bo
+         mCtx = SDL_GL_CreateContext(mWnd);
+ 
+         SDL_GL_MakeCurrent(mWnd, mCtx);
++#ifdef PANDORY
++        SDL_GL_GetDrawableSize(mWnd, &mWindowWidth, &mWindowHeight);
++        SDL_ShowCursor(SDL_DISABLE);
++        fprintf(stderr, "display: %dx%d, driver %s, context %s\n", mWindowWidth, mWindowHeight, SDL_GetCurrentVideoDriver(),
++                mCtx ? "ok" : SDL_GetError());
++#endif
+         SDL_GL_SetSwapInterval(mVsyncEnabled ? 1 : 0);
+ 
+         window_impl.Opengl = { mWnd, mCtx };
+@@ -746,7 +756,9 @@ void GfxWindowBackendSDL2::SwapBuffersBegin() {
+         SDL_RenderSetVSync(mRenderer, mVsyncEnabled ? 1 : 0);
+     }
+ 
++#ifndef PANDORY // the game keeps the pace there
+     SyncFramerateWithTime();
++#endif
+     SDL_GL_SwapWindow(mWnd);
+ }
+ 
+diff --git a/src/fast/interpreter.cpp b/src/fast/interpreter.cpp
+index 04dff040..6508e8e3 100644
+--- a/src/fast/interpreter.cpp
++++ b/src/fast/interpreter.cpp
+@@ -5050,6 +5050,20 @@ void Interpreter::StartFrame() {
+         mRendersToFb = false;
+     }
+ 
++    // Log each change of render target so a black screen can be traced to the path taken.
++    static bool sLoggedRendersToFb;
++    static uint32_t sLoggedWidth, sLoggedHeight;
++    if (sLoggedWidth != mCurDimensions.width || sLoggedHeight != mCurDimensions.height ||
++        sLoggedRendersToFb != mRendersToFb) {
++        SPDLOG_INFO("Game renders {}x{} to {} (viewport {}x{} at {},{}, window {}x{})", mCurDimensions.width,
++                    mCurDimensions.height, mRendersToFb ? "framebuffer" : "screen", mGameWindowViewport.width,
++                    mGameWindowViewport.height, mGameWindowViewport.x, mGameWindowViewport.y,
++                    mGfxCurrentWindowDimensions.width, mGfxCurrentWindowDimensions.height);
++        sLoggedWidth = mCurDimensions.width;
++        sLoggedHeight = mCurDimensions.height;
++        sLoggedRendersToFb = mRendersToFb;
++    }
++
+     mFbActive = false;
+ }
+ 
+diff --git a/src/fast/shaders/opengl/default.shader.glsl b/src/fast/shaders/opengl/default.shader.glsl
+index 1fe86aa8..cf842edd 100644
+--- a/src/fast/shaders/opengl/default.shader.glsl
++++ b/src/fast/shaders/opengl/default.shader.glsl
+@@ -5,6 +5,10 @@
+ @if(VERTEX_SHADER)
+     @{attr} vec4 aVtxPos;
+ 
++    @if(gles2 && o_prim_depth)
++    uniform float prim_depth;
++    @end
++
+     @for(i in 0..2)
+         @if(o_textures[i])
+             @{attr} vec2 aTexCoord@{i};
+@@ -77,6 +81,13 @@
+         @if(opengles)
+             gl_Position.z *= 0.3f;
+         @end
++        @if(gles2)
++            gl_Position.z *= 0.3;
++        @end
++        @if(gles2 && o_prim_depth)
++            // GLES 2.0 cannot write gl_FragDepth; prim depth is constant per draw, so set it per vertex.
++            gl_Position.z = (prim_depth * 2.0 - 1.0) * gl_Position.w;
++        @end
+     }
+ @else
+     @if(core_opengl || opengles)
+@@ -121,7 +132,7 @@
+     uniform int frame_count;
+     uniform float noise_scale;
+ 
+-    @if(o_prim_depth)
++    @if(o_prim_depth && !gles2)
+     uniform float prim_depth;
+     @end
+ 
+@@ -133,15 +144,19 @@
+     #define WRAP(x, low, high) mod((x)-(low), (high)-(low)) + (low)
+ 
+     float random(in vec3 value) {
+-        float random = dot(sin(value), vec3(12.9898, 78.233, 37.719));
+-        return fract(sin(random) * 143758.5453);
++        float r = dot(sin(value), vec3(12.9898, 78.233, 37.719));
++        return fract(sin(r) * 143758.5453);
+     }
+ 
+     vec4 fromLinear(vec4 linearRGB){
+         bvec3 cutoff = lessThan(linearRGB.rgb, vec3(0.0031308));
+         vec3 higher = vec3(1.055)*pow(linearRGB.rgb, vec3(1.0/2.4)) - vec3(0.055);
+         vec3 lower = linearRGB.rgb * vec3(12.92);
++    @if(gles2)
++        return vec4(mix(higher, lower, vec3(cutoff)), linearRGB.a);
++    @else
+         return vec4(mix(higher, lower, cutoff), linearRGB.a);
++    @end
+     }
+ 
+     vec4 filter3point(in sampler2D tex, in vec2 texCoord, in vec2 texSize) {
+@@ -153,9 +168,9 @@
+         return c0 + abs(offset.x)*(c1-c0) + abs(offset.y)*(c2-c0);
+     }
+ 
+-    vec4 hookTexture2D(in int id, sampler2D tex, in vec2 uv, in vec2 texSize) {
++    vec4 hookTexture2D(in int filtering, sampler2D tex, in vec2 uv, in vec2 texSize) {
+     @if(o_three_point_filtering)
+-        if(texture_filtering[id] == @{FILTER_THREE_POINT}) {
++        if(filtering == @{FILTER_THREE_POINT}) {
+             return filter3point(tex, uv, texSize);
+         }
+     @end
+@@ -184,19 +199,21 @@
+                     @end
+                 @end
+ 
+-                vec4 texVal@{i} = hookTexture2D(@{i}, uTex@{i}, vTexCoordAdj@{i}, texSize@{i});
++                vec4 texVal@{i} = hookTexture2D(texture_filtering[@{i}], uTex@{i}, vTexCoordAdj@{i}, texSize@{i});
+ 
+                 @if(o_masks[i])
+-                    @if(opengles) 
++                    @if(gles2)
++                        vec2 maskSize@{i} = texSize@{i};
++                    @elseif(opengles)
+                         vec2 maskSize@{i} = vec2(textureSize(uTexMask@{i}, 0));
+                     @else 
+                         vec2 maskSize@{i} = textureSize(uTexMask@{i}, 0);
+                     @end
+ 
+-                    vec4 maskVal@{i} = hookTexture2D(@{i}, uTexMask@{i}, vTexCoordAdj@{i}, maskSize@{i});
++                    vec4 maskVal@{i} = hookTexture2D(texture_filtering[@{i}], uTexMask@{i}, vTexCoordAdj@{i}, maskSize@{i});
+ 
+                     @if(o_blend[i])
+-                        vec4 blendVal@{i} = hookTexture2D(@{i}, uTexBlend@{i}, vTexCoordAdj@{i}, texSize@{i});
++                        vec4 blendVal@{i} = hookTexture2D(texture_filtering[@{i}], uTexBlend@{i}, vTexCoordAdj@{i}, texSize@{i});
+                     @else
+                         vec4 blendVal@{i} = vec4(0, 0, 0, 0);
+                     @end
+@@ -290,7 +307,7 @@
+             @{vOutColor} = fromLinear(@{vOutColor});
+         @end
+ 
+-        @if(o_prim_depth)
++        @if(o_prim_depth && !gles2)
+             gl_FragDepth = prim_depth;
+         @end
+     }
+diff --git a/src/ship/audio/SDLAudioPlayer.cpp b/src/ship/audio/SDLAudioPlayer.cpp
+index d9f1e44d..a05e89ef 100644
+--- a/src/ship/audio/SDLAudioPlayer.cpp
++++ b/src/ship/audio/SDLAudioPlayer.cpp
+@@ -1,5 +1,9 @@
+ #include "ship/audio/SDLAudioPlayer.h"
+ #include <spdlog/spdlog.h>
++#ifdef PANDORY
++#include <cstdio>
++#include <cstdlib>
++#endif
+ 
+ namespace Ship {
+ 
+@@ -38,6 +42,22 @@ bool SDLAudioPlayer::DoInit() {
+     want.callback = NULL;
+ 
+     mDevice = SDL_OpenAudioDevice(NULL, 0, &want, &have, 0);
++#ifdef PANDORY
++    // The card can be busy for a moment after the menu; then the other choice (no AUDIODEV) is tried.
++    for (int i = 0; mDevice == 0 && i < 8; i++) {
++        fprintf(stderr, "audio: open failed (AUDIODEV=%s): %s\n", getenv("AUDIODEV") ? getenv("AUDIODEV") : "-",
++                SDL_GetError());
++        SDL_Delay(150);
++        if (i == 5) {
++            unsetenv("AUDIODEV");
++        }
++        mDevice = SDL_OpenAudioDevice(NULL, 0, &want, &have, 0);
++    }
++    if (mDevice != 0) {
++        fprintf(stderr, "audio: opened, %d Hz, %d channels, %d frames a buffer, format 0x%x (%s)\n", have.freq,
++                have.channels, have.samples, have.format, SDL_GetCurrentAudioDriver());
++    }
++#endif
+     if (mDevice == 0) {
+         SPDLOG_ERROR("SDL_OpenAudio error: {}", SDL_GetError());
+         return false;
+diff --git a/src/ship/controller/controldeck/ControlDeck.cpp b/src/ship/controller/controldeck/ControlDeck.cpp
+index 977721f7..e06352b9 100644
+--- a/src/ship/controller/controldeck/ControlDeck.cpp
++++ b/src/ship/controller/controldeck/ControlDeck.cpp
+@@ -38,6 +38,15 @@ void ControlDeck::Init(uint8_t* controllerBits) {
+         mPorts[0]->GetConnectedController()->AddDefaultMappings(PhysicalDeviceType::Mouse);
+         mPorts[0]->GetConnectedController()->AddDefaultMappings(PhysicalDeviceType::SDLGamepad);
+     }
++
++    // Ports 2-4 start without mappings; give them gamepad defaults when gamepads are assigned to ports automatically.
++    if (Context::GetRawInstance()->GetConsoleVariables()->GetInteger(CVAR_PREFIX_CONTROLLERS ".AutoAssignPorts", 0)) {
++        for (size_t i = 1; i < mPorts.size(); i++) {
++            if (!mPorts[i]->GetConnectedController()->HasConfig()) {
++                mPorts[i]->GetConnectedController()->AddDefaultMappings(PhysicalDeviceType::SDLGamepad);
++            }
++        }
++    }
+ }
+ 
+ bool ControlDeck::ProcessKeyboardEvent(KbEventType eventType, KbScancode scancode) {
+diff --git a/src/ship/controller/controldevice/controller/mapping/sdl/SDLButtonToAnyMapping.cpp b/src/ship/controller/controldevice/controller/mapping/sdl/SDLButtonToAnyMapping.cpp
+index 907764ef..fd0dafa9 100644
+--- a/src/ship/controller/controldevice/controller/mapping/sdl/SDLButtonToAnyMapping.cpp
++++ b/src/ship/controller/controldevice/controller/mapping/sdl/SDLButtonToAnyMapping.cpp
+@@ -44,6 +44,7 @@ std::string SDLButtonToAnyMapping::GetPhysicalInputName() {
+             return StringHelper::Sprintf("D-Pad %s", ICON_FA_ARROW_LEFT);
+         case SDL_CONTROLLER_BUTTON_DPAD_RIGHT:
+             return StringHelper::Sprintf("D-Pad %s", ICON_FA_ARROW_RIGHT);
++#ifndef PANDORY_OLD_PAD_BUTTONS
+         case SDL_CONTROLLER_BUTTON_MISC1:
+             return "Share"; /* Xbox Series X share button, PS5 microphone button, Nintendo Switch Pro capture button,
+                                Amazon Luna microphone button */
+@@ -55,6 +56,7 @@ std::string SDLButtonToAnyMapping::GetPhysicalInputName() {
+             return "P3";
+         case SDL_CONTROLLER_BUTTON_PADDLE4:
+             return "P4";
++#endif
+         default:
+             break;
+     }
+diff --git a/src/ship/controller/physicaldevice/ConnectedPhysicalDeviceManager.cpp b/src/ship/controller/physicaldevice/ConnectedPhysicalDeviceManager.cpp
+index 7f0397e2..3105a5fa 100644
+--- a/src/ship/controller/physicaldevice/ConnectedPhysicalDeviceManager.cpp
++++ b/src/ship/controller/physicaldevice/ConnectedPhysicalDeviceManager.cpp
+@@ -1,5 +1,7 @@
+ #include "ship/controller/physicaldevice/ConnectedPhysicalDeviceManager.h"
+ #include <spdlog/spdlog.h>
++#include "ship/Context.h"
++#include "ship/config/ConsoleVariable.h"
+ 
+ namespace Ship {
+ ConnectedPhysicalDeviceManager::ConnectedPhysicalDeviceManager() {
+@@ -53,6 +55,11 @@ void ConnectedPhysicalDeviceManager::RefreshConnectedSDLGamepads() {
+     mConnectedSDLGamepads.clear();
+     mConnectedSDLGamepadNames.clear();
+     static SDL_JoystickGUID sZeroGuid;
++    // With AutoAssignPorts set, the n-th gamepad drives port n (couch multiplayer without a keyboard to assign
++    // devices in the input editor); otherwise every gamepad drives port 1.
++    const bool autoAssignPorts = Context::GetRawInstance()->GetConsoleVariables()->GetInteger(
++                                     CVAR_PREFIX_CONTROLLERS ".AutoAssignPorts", 0) != 0;
++    uint8_t gamepadCount = 0;
+ 
+     for (int32_t i = 0; i < SDL_NumJoysticks(); i++) {
+ 
+@@ -100,9 +107,16 @@ void ConnectedPhysicalDeviceManager::RefreshConnectedSDLGamepads() {
+         mConnectedSDLGamepads[instanceId] = gamepad;
+         mConnectedSDLGamepadNames[instanceId] = gamepadName;
+ 
+-        for (uint8_t port = 1; port < 4; port++) {
+-            mIgnoredInstanceIds[port].insert(instanceId);
++        const uint8_t assignedPort = autoAssignPorts && gamepadCount < 4 ? gamepadCount : 0;
++        gamepadCount++;
++        for (uint8_t port = 0; port < 4; port++) {
++            if (port == assignedPort) {
++                mIgnoredInstanceIds[port].erase(instanceId);
++            } else {
++                mIgnoredInstanceIds[port].insert(instanceId);
++            }
+         }
++        SPDLOG_INFO("Gamepad \"{}\" (instance {}) drives port {}", gamepadName, instanceId, assignedPort + 1);
+     }
+ }
+ } // namespace Ship
+diff --git a/src/ship/resource/ResourceManager.cpp b/src/ship/resource/ResourceManager.cpp
+index 45e72f6f..93d52b5d 100644
+--- a/src/ship/resource/ResourceManager.cpp
++++ b/src/ship/resource/ResourceManager.cpp
+@@ -52,6 +52,9 @@ ResourceManager::ResourceManager() {
+ 
+ void ResourceManager::Init(const std::vector<std::string>& archivePaths,
+                            const std::unordered_set<uint32_t>& validHashes, int32_t reservedThreadCount) {
++#ifdef PANDORY
++    mFastThread = std::this_thread::get_id();
++#endif
+     mResourceLoader = std::make_shared<ResourceLoader>();
+     mArchiveManager = std::make_shared<ArchiveManager>();
+     GetArchiveManager()->Init(archivePaths, validHashes);
+@@ -250,6 +253,86 @@ std::shared_ptr<IResource> ResourceManager::LoadResource(uint64_t crc, bool load
+     return LoadResource(*hashStr, loadExact, initData);
+ }
+ 
++#ifdef PANDORY
++static constexpr size_t FAST_SLOTS = 4096; // a power of two
++
++bool ResourceManager::FastUsable() {
++    if (mFastThread != std::this_thread::get_id()) {
++        return false;
++    }
++    uint32_t generation = mFastGeneration.load();
++    if (mFastNames.empty() || mFastSeen != generation) {
++        mFastNames.assign(FAST_SLOTS, {});
++        mFastCrcs.assign(FAST_SLOTS, {});
++        mFastSeen = generation;
++    }
++    return true;
++}
++
++ResourceManager::FastSlot* ResourceManager::FastSlotFor(const char* name) {
++    uintptr_t p = (uintptr_t)name;
++    return &mFastNames[(p ^ (p >> 12)) & (FAST_SLOTS - 1)];
++}
++
++ResourceManager::FastSlot* ResourceManager::FastSlotFor(uint64_t crc) {
++    return &mFastCrcs[(size_t)(crc ^ (crc >> 32)) & (FAST_SLOTS - 1)];
++}
++
++// The address picks the slot, the text decides: a buffer may be reused for another name.
++IResource* ResourceManager::FastFind(const char* name) {
++    if (name == nullptr || !FastUsable()) {
++        return nullptr;
++    }
++    FastSlot* slot = FastSlotFor(name);
++    if (slot->Name != name || slot->Resource == nullptr || slot->Resource->IsDirty() || slot->Path != name) {
++        auto resource = LoadResource(std::string(name));
++        if (resource == nullptr || !FastUsable()) {
++            return nullptr;
++        }
++        slot = FastSlotFor(name);
++        slot->Name = name;
++        slot->Path = name;
++        slot->Resource = std::move(resource);
++    }
++    return slot->Resource.get();
++}
++
++IResource* ResourceManager::FastFind(uint64_t crc) {
++    if (!FastUsable()) {
++        return nullptr;
++    }
++    FastSlot* slot = FastSlotFor(crc);
++    if (slot->Crc != crc || slot->Resource == nullptr || slot->Resource->IsDirty()) {
++        const std::string* path = GetArchiveManager()->HashToString(crc);
++        if (path == nullptr || path->empty()) {
++            return nullptr;
++        }
++        auto resource = LoadResource(*path);
++        if (resource == nullptr || !FastUsable()) {
++            return nullptr;
++        }
++        slot = FastSlotFor(crc);
++        slot->Crc = crc;
++        slot->Resource = std::move(resource);
++    }
++    return slot->Resource.get();
++}
++
++std::shared_ptr<IResource> ResourceManager::LoadResource(const char* name) {
++    if (FastFind(name) != nullptr) {
++        return FastSlotFor(name)->Resource;
++    }
++    return LoadResource(std::string(name));
++}
++
++std::shared_ptr<IResource> ResourceManager::LoadResourceProcess(const char* name) {
++    if (FastFind(name) != nullptr) {
++        return FastSlotFor(name)->Resource;
++    }
++    return LoadResourceProcess(std::string(name));
++}
++#endif
++
+ std::variant<ResourceManager::ResourceLoadError, std::shared_ptr<IResource>>
+ ResourceManager::CheckCache(const ResourceIdentifier& identifier, bool loadExact) {
+     if (!loadExact && mAltAssetsEnabled && !identifier.Path.starts_with(IResource::gAltAssetPrefix)) {
+@@ -412,6 +495,9 @@ size_t ResourceManager::UnloadResource(const ResourceIdentifier& identifier) {
+     if (mResourceCache.contains(identifier)) {
+         const std::lock_guard<std::mutex> lock(mMutex);
+         mResourceCache.erase(identifier);
++#ifdef PANDORY
++        mFastGeneration++;
++#endif
+     }
+ 
+     return ret;
+@@ -424,6 +510,9 @@ size_t ResourceManager::UnloadResource(const std::string& filePath) {
+ void ResourceManager::CacheExternalResource(const std::string& filePath, std::shared_ptr<IResource> resource) {
+     const std::lock_guard<std::mutex> lock(mMutex);
+     mResourceCache[{ filePath, mDefaultCacheOwner, mDefaultCacheArchive }] = resource;
++#ifdef PANDORY
++    mFastGeneration++;
++#endif
+ }
+ 
+ bool ResourceManager::WriteResource(const ResourceIdentifier& identifier, const std::vector<uint8_t>& data,
+@@ -460,6 +549,9 @@ bool ResourceManager::IsAltAssetsEnabled() {
+ 
+ void ResourceManager::SetAltAssetsEnabled(bool isEnabled) {
+     mAltAssetsEnabled = isEnabled;
++#ifdef PANDORY
++    mFastGeneration++;
++#endif
+ }
+ 
+ size_t ResourceManager::GetResourceSize(std::shared_ptr<IResource> resource) {
+@@ -511,12 +603,22 @@ void* ResourceManager::GetResourceRawPointer(std::shared_ptr<IResource> resource
+ }
+ 
+ void* ResourceManager::GetResourceRawPointer(const char* name) {
++#ifdef PANDORY
++    if (IResource* found = FastFind(name)) {
++        return found->GetRawPointer();
++    }
++#endif
+     auto resource = LoadResource(name);
+ 
+     return GetResourceRawPointer(resource);
+ }
+ 
+ void* ResourceManager::GetResourceRawPointer(uint64_t crc) {
++#ifdef PANDORY
++    if (IResource* found = FastFind(crc)) {
++        return found->GetRawPointer();
++    }
++#endif
+     auto resource = LoadResource(crc);
+ 
+     return GetResourceRawPointer(resource);

@@ -1,6 +1,11 @@
 #pragma once
 
+#ifdef PANDORY
+#include <optional>
+#include <string>
+#else
 #include "Companion.h"
+#endif
 #include <filesystem>
 #include <vector>
 #include <cstdint>
@@ -13,6 +18,6 @@ public:
     void GetRoms(std::vector<std::string>& roms);
     bool GenerateOTR() const;
 private:
-    fs::path mGamePath;
+    std::filesystem::path mGamePath;
     std::vector<uint8_t> mGameData;
 };

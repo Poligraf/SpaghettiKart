@@ -37,9 +37,11 @@ else()
     -Wno-parentheses
     -Wno-missing-braces
     -ffast-math
-    -flto=auto
+    $<$<NOT:$<BOOL:${PANDORY}>>:-flto=auto>
     -pipe)
-  target_link_options(${PROJECT_NAME} PRIVATE -flto=auto)
+  if(NOT PANDORY)
+    target_link_options(${PROJECT_NAME} PRIVATE -flto=auto)
+  endif()
 
   set(C_FLAGS -Werror-implicit-function-declaration
               -Wno-incompatible-pointer-types)
@@ -96,7 +98,7 @@ else()
 
     include(CheckLinkerFlag)
     check_linker_flag("CXX" "-Wl,-export-dynamic" HAS_EXPORT_DYNAMIC)
-    if(HAS_EXPORT_DYNAMIC)
+    if(HAS_EXPORT_DYNAMIC AND NOT PANDORY)
       target_link_options(${PROJECT_NAME} PRIVATE -Wl,-export-dynamic)
     endif()
   endif()

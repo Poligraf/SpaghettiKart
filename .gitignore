@@ -133,3 +133,8 @@ _packages/
 out/
 
 compile_commands.json
+
+# Pandory DX
+*.core
+__pycache__/
+controls.ini

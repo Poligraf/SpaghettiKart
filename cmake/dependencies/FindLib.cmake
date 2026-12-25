@@ -37,5 +37,9 @@ if(NOT USE_OPENGLES)
   target_include_directories(${PROJECT_NAME} PRIVATE ${GLEW_INCLUDE_DIRS})
 endif()
 
-target_link_libraries(${PROJECT_NAME}
-                      PRIVATE torch ${ADDITIONAL_LIBRARY_DEPENDENCIES})
+if(PANDORY)
+  target_link_libraries(${PROJECT_NAME} PRIVATE ${ADDITIONAL_LIBRARY_DEPENDENCIES} ${CMAKE_DL_LIBS})
+else()
+  target_link_libraries(${PROJECT_NAME}
+                        PRIVATE torch ${ADDITIONAL_LIBRARY_DEPENDENCIES})
+endif()

@@ -63,6 +63,10 @@ target_include_directories(
   ${CMAKE_CURRENT_SOURCE_DIR}/libultraship/include/libultraship)
 
 add_subdirectory(libultraship ${CMAKE_BINARY_DIR}/libultraship)
+if(PANDORY AND CMAKE_CROSSCOMPILING)
+  # prism's CMakeLists.txt overwrites CMAKE_CXX_FLAGS and with it the toolchain file's flags
+  target_compile_options(prism PRIVATE "SHELL:${CMAKE_CXX_FLAGS}")
+endif()
 add_dependencies(${PROJECT_NAME} libultraship)
 target_link_libraries(${PROJECT_NAME} PRIVATE libultraship)
 
@@ -79,4 +83,6 @@ option(BUILD_MARIO_ARTIST "Build with Mario Artist support" OFF)
 # default until its non-NAudio build is fixed upstream.
 option(BUILD_NAUDIO "Build with NAudio support" ON)
 
-add_subdirectory(torch)
+if(NOT PANDORY) # the game data is made on a PC
+  add_subdirectory(torch)
+endif()

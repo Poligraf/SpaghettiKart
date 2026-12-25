@@ -4,7 +4,11 @@
 #include "ship/resource/archive/O2rArchive.h"
 #include "port/Engine.h"
 #include "semver.hpp"
+#ifdef PANDORY // no Torch in this build: the engine has the same helper
+#include "ship/utils/StringHelper.h"
+#else
 #include "utils/StringHelper.h"
+#endif
 #include <cstdlib>
 #include <memory>
 #include <optional>

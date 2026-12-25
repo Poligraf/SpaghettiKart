@@ -18,6 +18,11 @@ include(cmake/SetCmakeVar.cmake)
 set(YAML_CPP_STATIC_DEFINE ON)
 include(libultraship/cmake/cvars.cmake)
 
+option(PANDORY "Build for the Pandory DX" OFF)
+if(PANDORY)
+  include(ports/pandory/pandory.cmake)
+endif()
+
 if(WIN32)
   option(ENABLE_VCPKG "Enable vcpkg for dependencies" ON)
 else()
@@ -126,6 +131,15 @@ if(SPAGHETTIKART_IOS)
 
 endif()
 
+if(PANDORY)
+  list(REMOVE_ITEM ALL_FILES "src/port/GameExtractor.cpp")
+  list(APPEND ALL_FILES ports/pandory/pandory_port.cpp ports/pandory/extractor_none.cpp)
+  if(PANDORY_TEST) # prints the game's state for tests/buttons_test.py; never for the device
+    list(APPEND ALL_FILES ports/pandory/tests/state_probe.c)
+    set_property(SOURCE ports/pandory/pandory_port.cpp APPEND PROPERTY COMPILE_DEFINITIONS PANDORY_TEST=1)
+  endif()
+endif()
+
 add_executable(${PROJECT_NAME} ${ALL_FILES})
 target_include_directories(
   ${PROJECT_NAME} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}
@@ -219,7 +233,7 @@ add_custom_command(
   VERBATIM)
 endif()
 
-if(NOT CMAKE_SYSTEM_NAME STREQUAL "NintendoSwitch")
+if(NOT CMAKE_SYSTEM_NAME STREQUAL "NintendoSwitch" AND NOT PANDORY)
   include(ExternalProject)
   # Torch's pinned spdlog bundles an fmt that trips a consteval error under
   # newer AppleClang (Xcode 16+): "call to consteval function
