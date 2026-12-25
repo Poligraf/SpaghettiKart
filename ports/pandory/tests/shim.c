@@ -40,6 +40,14 @@ void SDL_PumpEvents(void) {
 }
 const Uint8* SDL_GetKeyboardState(int* n) { if (n) *n = SDL_NUM_SCANCODES; return keys; }
 #ifdef NULL_GL
+/* with GLHASH the clock follows the frames: some effects move by real time, which would make every run differ */
+#include <time.h>
+#include <sys/syscall.h>
+int clock_gettime(clockid_t c, struct timespec* t) {
+    static int fake = -1; if (fake < 0) fake = getenv("GLHASH") != NULL;
+    if (!fake || c != CLOCK_MONOTONIC) return syscall(SYS_clock_gettime, c, t);
+    long long ns = 1000000000ll + frame * 11111111ll; t->tv_sec = ns / 1000000000; t->tv_nsec = ns % 1000000000; return 0;
+}
 SDL_Window* SDL_CreateWindow(const char* t, int x, int y, int w, int h, Uint32 f) {
     REAL(SDL_Window* (*real)(const char*, int, int, int, int, Uint32), "SDL_CreateWindow");
     return real(t, x, y, w, h, f & ~SDL_WINDOW_OPENGL);
@@ -48,7 +56,31 @@ SDL_GLContext SDL_GL_CreateContext(SDL_Window* w) { return (SDL_GLContext)1; }
 int SDL_GL_MakeCurrent(SDL_Window* w, SDL_GLContext c) { return 0; }
 int SDL_GL_SetSwapInterval(int i) { return 0; }
 void SDL_GL_GetDrawableSize(SDL_Window* w, int* a, int* b) { *a = 640; *b = 480; }
-void SDL_GL_SwapWindow(SDL_Window* w) {}
+/* GLHASH=n: every n pictures print a hash of the vertices and one of the textures given to GL for that picture, to compare two builds */
+static unsigned long long gl_h = 14695981039346656037ull; static int pictures;
+static void gl_hash(const void* p, size_t n) {
+    static int on = -1; if (on < 0) on = getenv("GLHASH") != NULL;
+    const unsigned* w = p; if (on && p) for (n /= 4; n; n--) gl_h = (gl_h ^ *w++) * 1099511628211ull;
+}
+static double gl_sum; static long gl_n; /* another build rounds differently: the sum is compared with a tolerance */
+static int gl_dump(void) { static int d = -1; if (d < 0) d = getenv("GLDUMP") ? atoi(getenv("GLDUMP")) : 0; return d && pictures + 1 == d; }
+void glBufferData(unsigned t, long n, const void* p, unsigned u) {
+    gl_hash(p, n);
+    if (getenv("GLHASH") && p) for (long i = 0; i < n / 4; i++) { float v = ((const float*)p)[i]; if (v == v) gl_sum += v < 0 ? -v : v; gl_n++; }
+    if (gl_dump()) for (long i = 0; i < n / 4; i++) fprintf(stderr, "V %ld %ld %08x %.9g\n", n, i, ((const unsigned*)p)[i], ((const float*)p)[i]); /* one picture's vertices */
+}
+static unsigned long long tex_h; /* textures separately */
+void glTexImage2D(unsigned t, int l, int i, int w, int h, int b, unsigned f, unsigned y, const void* p) {
+    unsigned long long keep = gl_h; gl_h = 14695981039346656037ull;
+    gl_hash(p, (size_t)w * h * (y != 0x1401 ? 2 : f == 0x1908 ? 4 : f == 0x1907 ? 3 : f == 0x190A ? 2 : 1));
+    if (getenv("GLTEX")) fprintf(stderr, "T %d %dx%d %x %x %016llx\n", pictures + 1, w, h, f, y, gl_h);
+    tex_h = tex_h * 31 + gl_h; gl_h = keep;
+}
+void SDL_GL_SwapWindow(SDL_Window* w) {
+    static int every = -1; if (every < 0) every = getenv("GLHASH") ? atoi(getenv("GLHASH")) : 0;
+    if (every && ++pictures % every == 0) fprintf(stderr, "GLHASH %d %016llx %016llx %ld %.6e\n", pictures, gl_h, tex_h, gl_n, gl_sum); gl_n = 0; gl_sum = 0;
+    gl_h = 14695981039346656037ull; tex_h = 0;
+}
 const unsigned char* glGetString(unsigned e) { return (const unsigned char*)"OpenGL ES 2.0 fake"; }
 void glGetShaderiv(unsigned s, unsigned p, int* v) { *v = p == 0x8B84 ? 0 : 1; }
 void glGetProgramiv(unsigned s, unsigned p, int* v) { *v = p == 0x8B84 ? 0 : 1; }

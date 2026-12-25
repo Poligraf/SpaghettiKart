@@ -15,6 +15,8 @@ extern "C" {
 extern int gPandorySkipPicture;    // libultraship, Fast3dWindow.cpp
 extern size_t PandoryTrimSprites(size_t maxBytes); // libultraship, interpreter.cpp
 extern int gPandoryDraws, gPandoryTris; // libultraship, gfx_opengl.cpp
+extern int gPandoryTimeGl;
+extern long long gPandoryGlNs, gPandoryTexNs;
 extern double gPandoryRunMs, gPandoryGuiMs, gPandorySwapMs;
 extern int32_t gGamestate;
 extern uint16_t gIsGamePaused;
@@ -40,14 +42,15 @@ static double sDeadline, sBegin, sMark;
 static int sSkipsInRow;
 static double sLogic, sLists, sDraw, sGui, sSwap, sAudioWait, sWait, sBusyWorst;
 static std::atomic<double> sAudioCpu{ 0 };
-static int sFrames, sSkipped;
+static int sFrames, sSkipped, sTimed; // sTimed: pictures whose time inside the GL driver was measured (1 in 8)
 static double sWindowStart;
 static int sWindowState = -1;
 
 static void window_reset(double t) {
     sLogic = sLists = sDraw = sGui = sSwap = sAudioWait = sWait = sBusyWorst = 0;
     sAudioCpu = 0;
-    sFrames = sSkipped = 0;
+    sFrames = sSkipped = sTimed = 0;
+    gPandoryGlNs = gPandoryTexNs = 0;
     gPandoryDraws = gPandoryTris = 0;
     sWindowStart = t;
 }
@@ -124,6 +127,7 @@ void pandory_frame_end(double audioWaitMs) {
     if (busy > sBusyWorst) sBusyWorst = busy;
     sFrames++;
     if (gPandorySkipPicture) sSkipped++;
+    else if (gPandoryTimeGl) sTimed++;
 
     // Pace. More than half a frame late: the next picture is not drawn, at most sSkipMost in a row.
     double late = t - sDeadline;
@@ -140,6 +144,8 @@ void pandory_frame_end(double audioWaitMs) {
         gPandorySkipPicture = 0;
         sSkipsInRow = 0;
     }
+    static unsigned pictures;
+    if (!gPandorySkipPicture) gPandoryTimeGl = sProfile && ++pictures % 8 == 0;
     if (late > 100) { // loading, or hopelessly behind: do not run after it
         sDeadline = now_ms();
     }
@@ -158,10 +164,10 @@ void pandory_frame_end(double audioWaitMs) {
             int drawn = sFrames - sSkipped;
             double n = sFrames, d = drawn ? drawn : 1, sec = (t - sWindowStart) / 1000;
             fprintf(stderr,
-                    "profile: %.1f steps/s (30 = full speed), %.1f pictures/s | a frame: logic %.1f lists %.1f | a drawn picture: draw %.1f "
+                    "profile: %.1f steps/s (30 = full speed), %.1f pictures/s | a frame: logic %.1f lists %.1f | a drawn picture: draw %.1f (GL driver %.1f, textures %.1f) "
                     "gui %.1f present %.1f, %d draws %d triangles | sound %.1f (own thread) waited %.1f | idle %.1f worst %.0f ms | %d of %d pictures skipped | "
                     "state %d | rss %d MB, sprites %.1f MB, pool %d KB\n",
-                    n / sec, drawn / sec, sLogic / n, sLists / n, sDraw / d, sGui / d, sSwap / d, (int)(gPandoryDraws / d), (int)(gPandoryTris / d), sAudioCpu.load() / n, sAudioWait / n,
+                    n / sec, drawn / sec, sLogic / n, sLists / n, sDraw / d, sTimed ? gPandoryGlNs / 1e6 / sTimed : 0.0, sTimed ? gPandoryTexNs / 1e6 / sTimed : 0.0, sGui / d, sSwap / d, (int)(gPandoryDraws / d), (int)(gPandoryTris / d), sAudioCpu.load() / n, sAudioWait / n,
                     sWait / n, sBusyWorst, sSkipped, sFrames, (int)gGamestate, rss_kb() / 1024, sSpriteBytes / 1048576.0,
                     (int)((gNextFreeMemoryAddress - gPandoryPoolStart) / 1024));
         }

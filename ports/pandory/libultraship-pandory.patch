@@ -304,10 +304,15 @@ index 2b77a5f2..f35a2031 100644
      return true;
  }
 diff --git a/src/fast/backends/gfx_opengl.cpp b/src/fast/backends/gfx_opengl.cpp
-index ad9b1dde..1b479de9 100644
+index ad9b1dde..853fd6c1 100644
 --- a/src/fast/backends/gfx_opengl.cpp
 +++ b/src/fast/backends/gfx_opengl.cpp
-@@ -5,6 +5,7 @@
+@@ -1,3 +1,4 @@
++#include <time.h>
+ #include "ship/window/Window.h"
+ #ifdef ENABLE_OPENGL
+ 
+@@ -5,6 +6,7 @@
  #include <stdbool.h>
  #include <stdio.h>
  
@@ -315,7 +320,7 @@ index ad9b1dde..1b479de9 100644
  #include <map>
  #include <unordered_map>
  
-@@ -28,6 +29,28 @@
+@@ -28,6 +30,28 @@
  #include "ship/config/ConsoleVariable.h"
  
  namespace Fast {
@@ -344,7 +349,7 @@ index ad9b1dde..1b479de9 100644
  int GfxRenderingAPIOGL::GetMaxTextureSize() {
      GLint max_texture_size;
      glGetIntegerv(GL_MAX_TEXTURE_SIZE, &max_texture_size);
-@@ -284,13 +307,23 @@ std::string GfxRenderingAPIOGL::BuildFsShader(const CCFeatures& cc_features) {
+@@ -284,13 +308,23 @@ std::string GfxRenderingAPIOGL::BuildFsShader(const CCFeatures& cc_features) {
          { "GLSL_VERSION", "#version 410 core" },
          { "attr", "in" },
          { "opengles", false },
@@ -368,7 +373,7 @@ index ad9b1dde..1b479de9 100644
          { "core_opengl", false },
          { "texture", "texture" },
          { "vOutColor", "vOutColor" },
-@@ -298,6 +331,7 @@ std::string GfxRenderingAPIOGL::BuildFsShader(const CCFeatures& cc_features) {
+@@ -298,6 +332,7 @@ std::string GfxRenderingAPIOGL::BuildFsShader(const CCFeatures& cc_features) {
          { "GLSL_VERSION", "#version 130" },
          { "attr", "varying" },
          { "opengles", false },
@@ -376,7 +381,7 @@ index ad9b1dde..1b479de9 100644
          { "core_opengl", false },
          { "texture", "texture2D" },
          { "vOutColor", "gl_FragColor" },
-@@ -350,22 +384,32 @@ static std::string BuildVsShader(const CCFeatures& cc_features) {
+@@ -350,22 +385,32 @@ static std::string BuildVsShader(const CCFeatures& cc_features) {
                                       { "o_grayscale", cc_features.opt_grayscale },
                                       { "o_alpha", cc_features.opt_alpha },
                                       { "o_inputs", cc_features.numInputs },
@@ -412,7 +417,7 @@ index ad9b1dde..1b479de9 100644
  #endif
      };
      processor.populate(mContext);
-@@ -419,10 +463,10 @@ ShaderProgram* GfxRenderingAPIOGL::CreateAndLoadNewShader(uint64_t shader_id0, u
+@@ -419,10 +464,10 @@ ShaderProgram* GfxRenderingAPIOGL::CreateAndLoadNewShader(uint64_t shader_id0, u
      if (!success) {
          GLint max_length = 0;
          glGetShaderiv(vertex_shader, GL_INFO_LOG_LENGTH, &max_length);
@@ -427,7 +432,7 @@ index ad9b1dde..1b479de9 100644
          abort();
      }
  
-@@ -433,10 +477,10 @@ ShaderProgram* GfxRenderingAPIOGL::CreateAndLoadNewShader(uint64_t shader_id0, u
+@@ -433,10 +478,10 @@ ShaderProgram* GfxRenderingAPIOGL::CreateAndLoadNewShader(uint64_t shader_id0, u
      if (!success) {
          GLint max_length = 0;
          glGetShaderiv(fragment_shader, GL_INFO_LOG_LENGTH, &max_length);
@@ -441,7 +446,7 @@ index ad9b1dde..1b479de9 100644
          abort();
      }
  
-@@ -444,6 +488,16 @@ ShaderProgram* GfxRenderingAPIOGL::CreateAndLoadNewShader(uint64_t shader_id0, u
+@@ -444,6 +489,16 @@ ShaderProgram* GfxRenderingAPIOGL::CreateAndLoadNewShader(uint64_t shader_id0, u
      glAttachShader(shader_program, vertex_shader);
      glAttachShader(shader_program, fragment_shader);
      glLinkProgram(shader_program);
@@ -458,12 +463,36 @@ index ad9b1dde..1b479de9 100644
  
      size_t cnt = 0;
  
-@@ -578,12 +632,15 @@ void GfxRenderingAPIOGL::UploadTexture(const uint8_t* rgba32_buf, uint32_t width
+@@ -574,16 +629,39 @@ void GfxRenderingAPIOGL::SelectTexture(int tile, GLuint texture_id) {
+     mCurrentTile = tile;
+ }
+ 
++#ifdef PANDORY
++} // namespace Fast
++extern "C" {
++int gPandoryDraws, gPandoryTris; // for the profile line
++int gPandoryTimeGl;              // set for the pictures whose time inside the GL driver is measured
++long long gPandoryGlNs, gPandoryTexNs;
++}
++static long long PandoryNs() {
++    timespec t;
++    clock_gettime(CLOCK_MONOTONIC, &t);
++    return t.tv_sec * 1000000000ll + t.tv_nsec;
++}
++namespace Fast {
++#endif
+ void GfxRenderingAPIOGL::UploadTexture(const uint8_t* rgba32_buf, uint32_t width, uint32_t height) {
      if (width == 0 || height == 0) {
          return;
      }
 -    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba32_buf);
++#ifdef PANDORY
++    long long pandoryT0 = gPandoryTimeGl ? PandoryNs() : 0;
++#endif
 +    glTexImage2D(GL_TEXTURE_2D, 0, kTexFormatRGBA, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba32_buf);
++#ifdef PANDORY
++    if (gPandoryTimeGl) gPandoryTexNs += PandoryNs() - pandoryT0;
++#endif
      textures[mCurrentTextureIds[mCurrentTile]].width = width;
      textures[mCurrentTextureIds[mCurrentTile]].height = height;
  }
@@ -476,21 +505,7 @@ index ad9b1dde..1b479de9 100644
  #define GL_MIRROR_CLAMP_TO_EDGE 0x8743
  #endif
  
-@@ -650,6 +707,13 @@ void GfxRenderingAPIOGL::SetUseAlpha(bool use_alpha) {
-     }
- }
- 
-+#ifdef PANDORY
-+} // namespace Fast
-+extern "C" {
-+int gPandoryDraws, gPandoryTris; // for the profile line
-+}
-+namespace Fast {
-+#endif
- void GfxRenderingAPIOGL::DrawTriangles(float buf_vbo[], size_t buf_vbo_len, size_t buf_vbo_num_tris) {
-     if (mCurrentDepthTest != mLastDepthTest || mCurrentDepthMask != mLastDepthMask) {
-         mLastDepthTest = mCurrentDepthTest;
-@@ -700,6 +764,10 @@ void GfxRenderingAPIOGL::DrawTriangles(float buf_vbo[], size_t buf_vbo_len, size
+@@ -700,11 +778,21 @@ void GfxRenderingAPIOGL::DrawTriangles(float buf_vbo[], size_t buf_vbo_len, size
          }
      }
  
@@ -498,10 +513,21 @@ index ad9b1dde..1b479de9 100644
 +    gPandoryDraws++;
 +    gPandoryTris += (int)buf_vbo_num_tris;
 +#endif
++#ifdef PANDORY
++    long long pandoryT0 = gPandoryTimeGl ? PandoryNs() : 0;
++#endif
      SetPerDrawUniforms();
  
      // printf("flushing %d tris\n", buf_vbo_num_tris);
-@@ -715,7 +783,7 @@ void GfxRenderingAPIOGL::Init() {
+     glBufferData(GL_ARRAY_BUFFER, sizeof(float) * buf_vbo_len, buf_vbo, GL_STREAM_DRAW);
+     glDrawArrays(GL_TRIANGLES, 0, 3 * buf_vbo_num_tris);
++#ifdef PANDORY
++    if (gPandoryTimeGl) gPandoryGlNs += PandoryNs() - pandoryT0;
++#endif
+ }
+ 
+ void GfxRenderingAPIOGL::Init() {
+@@ -715,7 +803,7 @@ void GfxRenderingAPIOGL::Init() {
      glGenBuffers(1, &mOpenglVbo);
      glBindBuffer(GL_ARRAY_BUFFER, mOpenglVbo);
  
@@ -510,7 +536,7 @@ index ad9b1dde..1b479de9 100644
      glGenVertexArrays(1, &mOpenglVao);
      glBindVertexArray(mOpenglVao);
  #endif
-@@ -728,6 +796,27 @@ void GfxRenderingAPIOGL::Init() {
+@@ -728,6 +816,27 @@ void GfxRenderingAPIOGL::Init() {
  
      mFrameBuffers.resize(1); // for the default screen buffer
  
@@ -538,7 +564,7 @@ index ad9b1dde..1b479de9 100644
      glGenRenderbuffers(1, &mPixelDepthRb);
      glBindRenderbuffer(GL_RENDERBUFFER, mPixelDepthRb);
      glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8, 1, 1);
-@@ -741,6 +830,7 @@ void GfxRenderingAPIOGL::Init() {
+@@ -741,6 +850,7 @@ void GfxRenderingAPIOGL::Init() {
      mPixelDepthRbSize = 1;
  
      glGetIntegerv(GL_MAX_SAMPLES, &mMaxMsaaLevel);
@@ -546,7 +572,7 @@ index ad9b1dde..1b479de9 100644
  }
  
  void GfxRenderingAPIOGL::OnResize() {
-@@ -752,6 +842,13 @@ void GfxRenderingAPIOGL::StartFrame() {
+@@ -752,6 +862,13 @@ void GfxRenderingAPIOGL::StartFrame() {
  
  void GfxRenderingAPIOGL::EndFrame() {
      glFlush();
@@ -560,7 +586,7 @@ index ad9b1dde..1b479de9 100644
  }
  
  void GfxRenderingAPIOGL::FinishRender() {
-@@ -761,9 +858,14 @@ int GfxRenderingAPIOGL::CreateFramebuffer() {
+@@ -761,9 +878,14 @@ int GfxRenderingAPIOGL::CreateFramebuffer() {
      GLuint clrbuf;
      glGenTextures(1, &clrbuf);
      glBindTexture(GL_TEXTURE_2D, clrbuf);
@@ -576,7 +602,7 @@ index ad9b1dde..1b479de9 100644
      glBindTexture(GL_TEXTURE_2D, 0);
  
      GLuint clrbufMsaa;
-@@ -772,7 +874,7 @@ int GfxRenderingAPIOGL::CreateFramebuffer() {
+@@ -772,7 +894,7 @@ int GfxRenderingAPIOGL::CreateFramebuffer() {
      GLuint rbo;
      glGenRenderbuffers(1, &rbo);
      glBindRenderbuffer(GL_RENDERBUFFER, rbo);
@@ -585,7 +611,7 @@ index ad9b1dde..1b479de9 100644
      glBindRenderbuffer(GL_RENDERBUFFER, 0);
  
      GLuint fbo;
-@@ -804,14 +906,23 @@ void GfxRenderingAPIOGL::UpdateFramebufferParameters(int fb_id, uint32_t width,
+@@ -804,14 +926,23 @@ void GfxRenderingAPIOGL::UpdateFramebufferParameters(int fb_id, uint32_t width,
          if (fb.width != width || fb.height != height || fb.msaa_level != msaa_level) {
              if (msaa_level <= 1) {
                  glBindTexture(GL_TEXTURE_2D, fb.clrbuf);
@@ -610,7 +636,7 @@ index ad9b1dde..1b479de9 100644
              }
          }
  
-@@ -819,18 +930,37 @@ void GfxRenderingAPIOGL::UpdateFramebufferParameters(int fb_id, uint32_t width,
+@@ -819,18 +950,37 @@ void GfxRenderingAPIOGL::UpdateFramebufferParameters(int fb_id, uint32_t width,
              (fb.width != width || fb.height != height || fb.msaa_level != msaa_level || !fb.has_depth_buffer)) {
              glBindRenderbuffer(GL_RENDERBUFFER, fb.rbo);
              if (msaa_level <= 1) {
@@ -632,7 +658,7 @@ index ad9b1dde..1b479de9 100644
          } else if (fb.has_depth_buffer && !has_depth_buffer) {
 -            glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, 0);
 +            AttachDepthStencil(0);
-         }
++        }
 +
 +#ifdef USE_OPENGLES2
 +        const GLenum status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
@@ -646,12 +672,12 @@ index ad9b1dde..1b479de9 100644
 +                             width, height, has_depth_buffer, msaa_level);
 +            }
 +            fb.status = status;
-+        }
+         }
 +#endif
      }
  
      fb.width = width;
-@@ -884,9 +1014,169 @@ void GfxRenderingAPIOGL::ClearDepthRegion(int x, int y, int w, int h) {
+@@ -884,9 +1034,169 @@ void GfxRenderingAPIOGL::ClearDepthRegion(int x, int y, int w, int h) {
      }
  }
  
@@ -821,7 +847,7 @@ index ad9b1dde..1b479de9 100644
      glBindFramebuffer(GL_DRAW_FRAMEBUFFER, fb_dst.fbo);
      glBindFramebuffer(GL_READ_FRAMEBUFFER, fb_src.fbo);
  
-@@ -899,6 +1189,7 @@ void GfxRenderingAPIOGL::ResolveMSAAColorBuffer(int fb_id_target, int fb_id_sour
+@@ -899,6 +1209,7 @@ void GfxRenderingAPIOGL::ResolveMSAAColorBuffer(int fb_id_target, int fb_id_sour
      glBlitFramebuffer(0, 0, fb_src.width, fb_src.height, 0, 0, fb_dst.width, fb_dst.height, GL_COLOR_BUFFER_BIT,
                        GL_NEAREST);
      glBindFramebuffer(GL_FRAMEBUFFER, mCurrentFrameBuffer);
@@ -829,7 +855,7 @@ index ad9b1dde..1b479de9 100644
  
      if (mLastScissorEnabled != 1) {
          mLastScissorEnabled = 1;
-@@ -950,6 +1241,10 @@ void GfxRenderingAPIOGL::CopyFramebuffer(int fb_dst_id, int fb_src_id, int srcX0
+@@ -950,6 +1261,10 @@ void GfxRenderingAPIOGL::CopyFramebuffer(int fb_dst_id, int fb_src_id, int srcX0
          glDisable(GL_SCISSOR_TEST);
      }
  
@@ -840,7 +866,7 @@ index ad9b1dde..1b479de9 100644
      // For msaa enabled buffers we can't perform a scaled blit to a simple sample buffer
      // First do an unscaled blit to a msaa resolved buffer
      if (src.height != dst.height && src.width != dst.width && src.msaa_level > 1) {
-@@ -988,6 +1283,7 @@ void GfxRenderingAPIOGL::CopyFramebuffer(int fb_dst_id, int fb_src_id, int srcX0
+@@ -988,6 +1303,7 @@ void GfxRenderingAPIOGL::CopyFramebuffer(int fb_dst_id, int fb_src_id, int srcX0
      glBindFramebuffer(GL_FRAMEBUFFER, mFrameBuffers[mCurrentFrameBuffer].fbo);
  
      glReadBuffer(GL_BACK);
@@ -848,7 +874,7 @@ index ad9b1dde..1b479de9 100644
  
      if (mLastScissorEnabled != 1) {
          mLastScissorEnabled = 1;
-@@ -1024,6 +1320,13 @@ std::unordered_map<std::pair<float, float>, uint16_t, hash_pair_ff>
+@@ -1024,6 +1340,13 @@ std::unordered_map<std::pair<float, float>, uint16_t, hash_pair_ff>
  GfxRenderingAPIOGL::GetPixelDepth(int fb_id, const std::set<std::pair<float, float>>& coordinates) {
      std::unordered_map<std::pair<float, float>, uint16_t, hash_pair_ff> res;
  
@@ -862,7 +888,7 @@ index ad9b1dde..1b479de9 100644
      FramebufferOGL& fb = mFrameBuffers[fb_id];
  
      // When looking up one value and the framebuffer is single-sampled, we can read pixels directly
-@@ -1045,7 +1348,7 @@ GfxRenderingAPIOGL::GetPixelDepth(int fb_id, const std::set<std::pair<float, flo
+@@ -1045,7 +1368,7 @@ GfxRenderingAPIOGL::GetPixelDepth(int fb_id, const std::set<std::pair<float, flo
              glDeleteRenderbuffers(1, &mPixelDepthRb);
              glGenRenderbuffers(1, &mPixelDepthRb);
              glBindRenderbuffer(GL_RENDERBUFFER, mPixelDepthRb);
@@ -871,7 +897,7 @@ index ad9b1dde..1b479de9 100644
              glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, mPixelDepthRb);
              glBindRenderbuffer(GL_RENDERBUFFER, 0);
  
-@@ -1087,6 +1390,7 @@ GfxRenderingAPIOGL::GetPixelDepth(int fb_id, const std::set<std::pair<float, flo
+@@ -1087,6 +1410,7 @@ GfxRenderingAPIOGL::GetPixelDepth(int fb_id, const std::set<std::pair<float, flo
      glBindFramebuffer(GL_FRAMEBUFFER, mCurrentFrameBuffer);
  
      return res;
