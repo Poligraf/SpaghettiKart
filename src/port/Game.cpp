@@ -1028,7 +1028,18 @@ static void LogFramePacing(double frameMs, double gameMs, double audioWaitMs) {
 
 // Holding Start + Back/Select on any gamepad for gQuitComboSeconds (default 1, 0 = off) quits the game, as the
 // power button in the menu does. TV setups such as the Vero 4K+ have no keyboard, and the game has no quit option.
+#ifdef PANDORY
+extern "C" int pandory_quit_held(void);
+#endif
+
 static void CheckQuitCombo() {
+#ifdef PANDORY
+    if (pandory_quit_held()) {
+        SPDLOG_INFO("Start + button 4 held, quitting");
+        Ship::Context::GetRawInstance()->GetWindow()->Close();
+        return;
+    }
+#endif
     using Clock = std::chrono::steady_clock;
     static bool sHeld = false;
     static Clock::time_point sHeldSince;
@@ -1066,7 +1077,14 @@ static void CheckQuitCombo() {
     }
 }
 
+#ifdef PANDORY
+#include "ports/pandory/pandory_port.h"
+#endif
+
 void push_frame() {
+#ifdef PANDORY
+    pandory_frame_begin();
+#endif
     using Clock = std::chrono::steady_clock;
     static Clock::time_point sLastFrame = Clock::now();
     ApplyPendingReset();
@@ -1081,6 +1099,9 @@ void push_frame() {
                    std::chrono::duration<double, std::milli>(gameEnd - gameStart).count(),
                    std::chrono::duration<double, std::milli>(frameEnd - gameEnd).count());
     sLastFrame = frameEnd;
+#ifdef PANDORY
+    pandory_frame_end(std::chrono::duration<double, std::milli>(frameEnd - gameEnd).count());
+#endif
     // thread5_game_loop();
     // Graphics_ThreadUpdate();w
 }

@@ -1,0 +1,189 @@
+// Pandory DX: frame pace, frame skip, profile line, cabinet keys.
+#include <SDL2/SDL.h>
+#include <atomic>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <time.h>
+#include <unistd.h>
+#include <libultraship/bridge.h>
+#include "ship/Context.h"
+#include "ship/config/Config.h"
+#include "pandory_port.h"
+
+extern "C" {
+extern int gPandorySkipPicture;    // libultraship, Fast3dWindow.cpp
+extern int gPandoryDraws, gPandoryTris; // libultraship, gfx_opengl.cpp
+extern double gPandoryRunMs, gPandoryGuiMs, gPandorySwapMs;
+extern int32_t gGamestate;
+extern uint16_t gIsGamePaused;
+extern uintptr_t gNextFreeMemoryAddress;
+extern uintptr_t gPandoryPoolStart;
+int gPandoryScreens;               // src/main.c: read the picture back for the trackside screens
+}
+
+static double now_ms() {
+    timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return t.tv_sec * 1000.0 + t.tv_nsec / 1e6;
+}
+static int env_int(const char* name, int def) {
+    const char* s = getenv(name);
+    return s && *s ? atoi(s) : def;
+}
+
+static const double FRAME_MS = 1000.0 / 30.0; // the game: 30 pictures a second, 2 logic steps each
+static int sSkipMost, sProfile, sPace;
+static double sDeadline, sBegin, sMark;
+static int sSkipsInRow;
+static double sLogic, sLists, sDraw, sGui, sSwap, sAudioWait, sWait, sBusyWorst;
+static std::atomic<double> sAudioCpu{ 0 };
+static int sFrames, sSkipped;
+static double sWindowStart;
+static int sWindowState = -1;
+
+static void window_reset(double t) {
+    sLogic = sLists = sDraw = sGui = sSwap = sAudioWait = sWait = sBusyWorst = 0;
+    sAudioCpu = 0;
+    sFrames = sSkipped = 0;
+    gPandoryDraws = gPandoryTris = 0;
+    sWindowStart = t;
+}
+
+static void init_once() {
+    static bool done;
+    if (done) {
+        return;
+    }
+    done = true;
+    sSkipMost = env_int("SPAGHETTIKART_FRAMESKIP", 1);
+    if (sSkipMost < 0) sSkipMost = 0;
+    if (sSkipMost > 4) sSkipMost = 4;
+    sProfile = env_int("SPAGHETTIKART_PROFILE", 0);
+    sPace = env_int("SPAGHETTIKART_PACE", 1);
+    gPandoryScreens = env_int("SPAGHETTIKART_SCREENS", 0);
+    fprintf(stderr, "trackside screens: %s\n", gPandoryScreens ? "live" : "off");
+    fprintf(stderr, "frame skip: %s (%d in a row at most)\n", sSkipMost ? "on" : "off", sSkipMost);
+    fprintf(stderr, "profile: %s\n", sProfile ? "on" : "off (set SPAGHETTIKART_PROFILE=1 in the launcher)");
+}
+
+void pandory_audio_ms(double ms) {
+    sAudioCpu = sAudioCpu + ms; // one writer (the sound thread) while the window runs
+}
+
+// 0 THREAD5_START, 1 LEVEL_SCRIPT_EXECUTE (race logic done), 2 BEFORE_DISPLAY_LISTS, 3 AFTER_DISPLAY_LISTS
+void pandory_mark(int event) {
+    double t = now_ms();
+    // The picture is drawn while the lists are being finished: count that time once, as drawing.
+    double drawn = gPandoryRunMs + gPandoryGuiMs + gPandorySwapMs;
+    if (event == 1) {
+        sLogic += t - sMark - drawn;
+    } else if (event == 2) {
+        sLists += t - sMark - drawn;
+    }
+    sDraw += gPandoryRunMs;
+    sGui += gPandoryGuiMs;
+    sSwap += gPandorySwapMs;
+    gPandoryRunMs = gPandoryGuiMs = gPandorySwapMs = 0;
+    sMark = t;
+}
+
+void pandory_frame_begin(void) {
+    init_once();
+    sBegin = sMark = now_ms();
+    if (sDeadline == 0) {
+        sDeadline = sBegin + FRAME_MS;
+        window_reset(sBegin);
+    }
+}
+
+static int rss_kb() {
+    long size = 0, rss = 0;
+    if (FILE* f = fopen("/proc/self/statm", "r")) {
+        if (fscanf(f, "%ld %ld", &size, &rss) != 2) rss = 0;
+        fclose(f);
+    }
+    return (int)(rss * (sysconf(_SC_PAGESIZE) / 1024));
+}
+
+#ifdef PANDORY_TEST
+extern "C" void pandory_state_probe(void);
+#endif
+void pandory_frame_end(double audioWaitMs) {
+#ifdef PANDORY_TEST
+    pandory_state_probe();
+#endif
+    double t = now_ms();
+    double busy = t - sBegin;
+    sAudioWait += audioWaitMs;
+    if (busy > sBusyWorst) sBusyWorst = busy;
+    sFrames++;
+    if (gPandorySkipPicture) sSkipped++;
+
+    // Pace. More than half a frame late: the next picture is not drawn, at most sSkipMost in a row.
+    double late = t - sDeadline;
+    if (late < 0 && sPace) {
+        timespec ts = { 0, (long)(-late * 1e6) };
+        nanosleep(&ts, nullptr);
+        sWait += now_ms() - t;
+    }
+    bool racing = gGamestate == 4 && gIsGamePaused == 0;
+    if (racing && late > FRAME_MS / 2 && sSkipsInRow < sSkipMost) {
+        gPandorySkipPicture = 1;
+        sSkipsInRow++;
+    } else {
+        gPandorySkipPicture = 0;
+        sSkipsInRow = 0;
+    }
+    if (late > 100) { // loading, or hopelessly behind: do not run after it
+        sDeadline = now_ms();
+    }
+    sDeadline += FRAME_MS;
+
+    // The profile line: races and other states apart, long stalls (loading) left out.
+    t = now_ms();
+    int state = gGamestate * 2 + (gIsGamePaused != 0);
+    if (state != sWindowState || busy > 400) {
+        sWindowState = state;
+        window_reset(t);
+        return;
+    }
+    if (sFrames >= 60) {
+        if (sProfile) {
+            int drawn = sFrames - sSkipped;
+            double n = sFrames, d = drawn ? drawn : 1, sec = (t - sWindowStart) / 1000;
+            fprintf(stderr,
+                    "profile: %.1f steps/s (30 = full speed), %.1f pictures/s | a frame: logic %.1f lists %.1f | a drawn picture: draw %.1f "
+                    "gui %.1f present %.1f, %d draws %d triangles | sound %.1f (own thread) waited %.1f | idle %.1f worst %.0f ms | %d of %d pictures skipped | "
+                    "state %d | rss %d MB, pool %d KB\n",
+                    n / sec, drawn / sec, sLogic / n, sLists / n, sDraw / d, sGui / d, sSwap / d, (int)(gPandoryDraws / d), (int)(gPandoryTris / d), sAudioCpu.load() / n, sAudioWait / n,
+                    sWait / n, sBusyWorst, sSkipped, sFrames, (int)gGamestate, rss_kb() / 1024,
+                    (int)((gNextFreeMemoryAddress - gPandoryPoolStart) / 1024));
+        }
+        window_reset(t);
+    }
+}
+
+static void def_int(const char* name, int v) {
+    if (CVarGetInteger(name, -12345) == -12345) {
+        CVarSetInteger(name, v);
+    }
+}
+
+void pandory_defaults(void) {
+    auto conf = Ship::Context::GetRawInstance()->GetConfig();
+    conf->SetBool("Window.Fullscreen.Enabled", getenv("SPAGHETTIKART_WINDOW") == nullptr);
+    def_int("gSdlWindowedFullscreen", 1);     // SDL_WINDOW_FULLSCREEN_DESKTOP
+    def_int("gVsyncEnabled", 0);              // the pace is kept in pandory_frame_end
+    def_int("gTextureFilter", 1);             // linear: one texture read a pixel (the N64 filter takes three)
+    def_int("gMSAAValue", 1);
+    def_int("gDisableLod", 0);                // the N64's simpler models at a distance
+    def_int("gInterpolationFPS", 30);
+    def_int("gSkipIntro", 2);
+    def_int("gDeveloperTools.LogLevel", 2);
+}
+
+int pandory_quit_held(void) {
+    const Uint8* k = SDL_GetKeyboardState(nullptr);
+    return (k[SDL_SCANCODE_1] && k[SDL_SCANCODE_D]) || (k[SDL_SCANCODE_2] && k[SDL_SCANCODE_N]);
+}

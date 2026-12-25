@@ -1,3 +1,6 @@
+#ifdef PANDORY
+extern int gPandoryScreens;
+#endif
 #include <libultraship.h>
 #include <libultra/vi.h>
 #include <libultra/os.h>
@@ -804,6 +807,10 @@ void race_logic_loop(void) {
     // Copies after all the main rendering is complete. This is accurate to hardware.
     // This means things like jumbotron will have the pause menu rendered in it.
     // To avoid that, this line can be moved above func_800591B4.
+#ifdef PANDORY
+    // Only the big screens beside Luigi Raceway and Wario Stadium use this, but it stalled the GPU on every track.
+    if (gPandoryScreens)
+#endif
     FB_WriteFramebufferSliceToCPU(&gDisplayListHead, gPortFramebuffers[sRenderingFramebuffer], true);
     gDPFullSync(gDisplayListHead++);
     gSPEndDisplayList(gDisplayListHead++);

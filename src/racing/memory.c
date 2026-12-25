@@ -25,7 +25,13 @@
 s32 sGfxSeekPosition;
 s32 sPackedSeekPosition;
 
+#ifdef PANDORY
+// The device has 256 MB in all. The pool holds one track at a time; its use is in the profile line.
+static u8 sMemoryPool[0x3000000] ALIGNED4096;
+uintptr_t gPandoryPoolStart = (uintptr_t) sMemoryPool;
+#else
 static u8 sMemoryPool[0x10000000] ALIGNED4096;
+#endif
 uintptr_t sPoolEnd = (uintptr_t) (sMemoryPool + sizeof(sMemoryPool));
 
 uintptr_t sPoolFreeSpace;
@@ -70,7 +76,9 @@ void* get_next_available_memory_addr(uintptr_t size) {
  */
 void initialize_memory_pool() {
     // Clear pool
+#ifndef PANDORY // called once, on zeroed static memory: writing it would take real memory for all of it
     memset(sMemoryPool, 0, sizeof(sMemoryPool));
+#endif
 
     // Force the pointer to be exactly at the start of the aligned array
     uintptr_t poolStart = (uintptr_t)sMemoryPool;

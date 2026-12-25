@@ -6,6 +6,10 @@
 #include <chrono>
 #include "ship/utils/StringHelper.h"
 #include "GameExtractor.h"
+#ifdef PANDORY
+#include <time.h>
+#include "ports/pandory/pandory_port.h"
+#endif
 #include "engine/mods/ModManager.h"
 #include "ui/ImguiUI.h"
 #include "ship/Context.h"
@@ -103,6 +107,16 @@ GameEngine::GameEngine() {
     auto defaultMappings = std::make_shared<Ship::ControllerDefaultMappings>(
         // KeyboardKeyToButtonMappings
         std::unordered_map<CONTROLLERBUTTONS_T, std::unordered_set<Ship::KbScancode>>{
+#ifdef PANDORY
+            // The cabinet's buttons are keys: A-F are buttons 1-6, 1 is Start.
+            { BTN_A, { Ship::KbScancode::LUS_KB_A } },
+            { BTN_B, { Ship::KbScancode::LUS_KB_B } },
+            { BTN_R, { Ship::KbScancode::LUS_KB_C } },
+            { BTN_Z, { Ship::KbScancode::LUS_KB_D } },
+            { BTN_CUP, { Ship::KbScancode::LUS_KB_E } },
+            { BTN_CRIGHT, { Ship::KbScancode::LUS_KB_F } },
+            { BTN_START, { Ship::KbScancode::LUS_KB_1 } }
+#else
             { BTN_A, { Ship::KbScancode::LUS_KB_SHIFT} },
             { BTN_B, { Ship::KbScancode::LUS_KB_CONTROL} },
             { BTN_L, { Ship::KbScancode::LUS_KB_Q} },
@@ -117,6 +131,7 @@ GameEngine::GameEngine() {
             { BTN_DDOWN, { Ship::KbScancode::LUS_KB_NUMPAD2} },
             { BTN_DLEFT, { Ship::KbScancode::LUS_KB_NUMPAD4} },
             { BTN_DRIGHT, { Ship::KbScancode::LUS_KB_NUMPAD6} }
+#endif
         },
         // KeyboardKeyToAxisDirectionMappings - use built-in LUS defaults
         std::unordered_map<Ship::StickIndex, std::vector<std::pair<Ship::Direction, Ship::KbScancode>>>{
@@ -175,6 +190,9 @@ GameEngine::GameEngine() {
     this->context->InitResourceManager({assets_path}, {}, 3); // without this line InitWindow fails in Gui::Init()
     this->context->InitConsole(); // without this line the GuiWindow constructor fails in ConsoleWindow::InitElement()
 
+#ifdef PANDORY
+    pandory_defaults();
+#endif
     auto gui = std::make_shared<Ship::SpaghettiGui>(std::vector<std::shared_ptr<Ship::GuiWindow>>({}));
     auto wnd = std::make_shared<Fast::Fast3dWindow>(gui);
 
@@ -186,7 +204,11 @@ GameEngine::GameEngine() {
 
     // SPAGHETTIKART_AUDIO_SAMPLES sets the audio device buffer; slow devices (e.g. the Vero 4K+) need a larger one
     // than the default 512 samples (19 ms) to avoid underruns.
+#ifdef PANDORY
+    int audioSamples = 1024;
+#else
     int audioSamples = 512;
+#endif
     if (const char* samples = std::getenv("SPAGHETTIKART_AUDIO_SAMPLES")) {
         audioSamples = std::clamp(std::atoi(samples), 256, 8192);
     }
@@ -531,6 +553,10 @@ void GameEngine::HandleAudioThread() {
             std::clamp((int)(1.25 * sSlowFrameMs * GameEngine_GetSampleRate() / 1000) + deviceSamples,
                        AudioPlayerGetDesiredBuffered(), 5000);
         sAudioBufferedBeforeUpdate = AudioPlayerBuffered();
+#ifdef PANDORY
+        timespec cpu0;
+        clock_gettime(CLOCK_THREAD_CPUTIME_ID, &cpu0);
+#endif
         for (int update = 0; update < 6 && (update == 0 || AudioPlayerBuffered() < target); update++) {
             int samples_left = AudioPlayerBuffered();
             u32 num_audio_samples = samples_left < AudioPlayerGetDesiredBuffered() ? SAMPLES_HIGH : SAMPLES_LOW;
@@ -554,6 +580,11 @@ void GameEngine::HandleAudioThread() {
             AudioPlayerPlayFrame((u8*) mix_buffer, 2 * num_audio_samples * 4);
         }
 
+#ifdef PANDORY
+        timespec cpu1;
+        clock_gettime(CLOCK_THREAD_CPUTIME_ID, &cpu1);
+        pandory_audio_ms((cpu1.tv_sec - cpu0.tv_sec) * 1e3 + (cpu1.tv_nsec - cpu0.tv_nsec) / 1e6);
+#endif
         audio.processing = false;
         audio.cv_from_thread.notify_one();
     }

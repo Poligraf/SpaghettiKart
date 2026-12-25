@@ -12,7 +12,14 @@ s16 D_800DC664 = 0;
 s16 D_800DC668 = 1;
 s16 D_800DC66C = 0;
 
+#ifdef PANDORY
+void pandory_mark(int event);
+#endif
+
 void profiler_log_thread5_time(enum ProfilerGameEvent eventID) {
+#ifdef PANDORY
+    pandory_mark(eventID);
+#endif
     gProfilerFrameData[D_800DC668].gameTimes[eventID] = osGetTime();
 
     if (eventID == THREAD5_END) {
