@@ -944,10 +944,10 @@ index 15c5415f..153fea23 100644
  }
  
 diff --git a/src/fast/interpreter.cpp b/src/fast/interpreter.cpp
-index 04dff040..12e3c5ee 100644
+index 04dff040..9e640afa 100644
 --- a/src/fast/interpreter.cpp
 +++ b/src/fast/interpreter.cpp
-@@ -1909,7 +1909,7 @@ void Interpreter::GfxSpTri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx
+@@ -1909,14 +1909,14 @@ void Interpreter::GfxSpTri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx
          cc_options |= SHADER_OPT(TEXEL1_BLEND);
      }
  
@@ -956,7 +956,28 @@ index 04dff040..12e3c5ee 100644
      key.combine_mode = mRdp->combine_mode;
      key.options = cc_options;
  
-@@ -5050,6 +5050,20 @@ void Interpreter::StartFrame() {
+     ColorCombiner* comb = LookupOrCreateColorCombiner(key);
+ 
+     uint32_t tm = 0;
+-    uint32_t tex_width[2], tex_height[2], tex_width2[2], tex_height2[2];
++    uint32_t tex_width[2] = { 1, 1 }, tex_height[2] = { 1, 1 }, tex_width2[2] = { 1, 1 }, tex_height2[2] = { 1, 1 };
+     uint32_t effective_tile[2];
+ 
+     for (int i = 0; i < 2; i++) {
+@@ -2114,6 +2114,12 @@ void Interpreter::GfxSpTri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx
+                 }
+             }
+ 
++            // In two-cycle mode the shader can ask for a texture the combiner does not use: its size was never set, and the
++            // division gave garbage or infinite coordinates.
++            if (!comb->usedTextures[t]) {
++                u = v = 0.0f;
++            }
++
+             mBufVbo[mBufVboLen++] = u / tex_width[t];
+             mBufVbo[mBufVboLen++] = v / tex_height[t];
+ 
+@@ -5050,6 +5056,20 @@ void Interpreter::StartFrame() {
          mRendersToFb = false;
      }
  
@@ -977,7 +998,7 @@ index 04dff040..12e3c5ee 100644
      mFbActive = false;
  }
  
-@@ -5466,4 +5480,18 @@ extern "C" void gfx_register_fb_texture(const void* cpuAddr, int fbId) {
+@@ -5466,4 +5486,18 @@ extern "C" void gfx_register_fb_texture(const void* cpuAddr, int fbId) {
  
  extern "C" void gfx_unregister_fb_texture(const void* cpuAddr) {
      Fast::mInstance.lock().get()->UnregisterFbTexture(cpuAddr);

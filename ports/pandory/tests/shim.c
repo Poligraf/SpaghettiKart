@@ -62,11 +62,11 @@ static void gl_hash(const void* p, size_t n) {
     static int on = -1; if (on < 0) on = getenv("GLHASH") != NULL;
     const unsigned* w = p; if (on && p) for (n /= 4; n; n--) gl_h = (gl_h ^ *w++) * 1099511628211ull;
 }
-static double gl_sum; static long gl_n; /* another build rounds differently: the sum is compared with a tolerance */
+static double gl_sum; static long gl_n, gl_bad; /* another build rounds differently: the sum is compared with a tolerance */
 static int gl_dump(void) { static int d = -1; if (d < 0) d = getenv("GLDUMP") ? atoi(getenv("GLDUMP")) : 0; return d && pictures + 1 == d; }
 void glBufferData(unsigned t, long n, const void* p, unsigned u) {
     gl_hash(p, n);
-    if (getenv("GLHASH") && p) for (long i = 0; i < n / 4; i++) { float v = ((const float*)p)[i]; if (v == v) gl_sum += v < 0 ? -v : v; gl_n++; }
+    if (getenv("GLHASH") && p) for (long i = 0; i < n / 4; i++) { float v = ((const float*)p)[i]; if (v - v == 0) gl_sum += v < 0 ? -v : v; else gl_bad++; gl_n++; }
     if (gl_dump()) for (long i = 0; i < n / 4; i++) fprintf(stderr, "V %ld %ld %08x %.9g\n", n, i, ((const unsigned*)p)[i], ((const float*)p)[i]); /* one picture's vertices */
 }
 static unsigned long long tex_h; /* textures separately */
@@ -78,7 +78,7 @@ void glTexImage2D(unsigned t, int l, int i, int w, int h, int b, unsigned f, uns
 }
 void SDL_GL_SwapWindow(SDL_Window* w) {
     static int every = -1; if (every < 0) every = getenv("GLHASH") ? atoi(getenv("GLHASH")) : 0;
-    if (every && ++pictures % every == 0) fprintf(stderr, "GLHASH %d %016llx %016llx %ld %.6e\n", pictures, gl_h, tex_h, gl_n, gl_sum); gl_n = 0; gl_sum = 0;
+    if (every && ++pictures % every == 0) fprintf(stderr, "GLHASH %d %016llx %016llx %ld %.6e %ld\n", pictures, gl_h, tex_h, gl_n, gl_sum, gl_bad); gl_n = gl_bad = 0; gl_sum = 0;
     gl_h = 14695981039346656037ull; tex_h = 0;
 }
 const unsigned char* glGetString(unsigned e) { return (const unsigned char*)"OpenGL ES 2.0 fake"; }
