@@ -133,7 +133,7 @@ endif()
 
 if(PANDORY)
   list(REMOVE_ITEM ALL_FILES "src/port/GameExtractor.cpp")
-  list(APPEND ALL_FILES ports/pandory/pandory_port.cpp ports/pandory/extractor_none.cpp)
+  list(APPEND ALL_FILES ports/pandory/pandory_port.cpp ports/pandory/vblank.c ports/pandory/extractor_none.cpp)
   if(PANDORY_TEST) # prints the game's state for tests/buttons_test.py; never for the device
     list(APPEND ALL_FILES ports/pandory/tests/state_probe.c ports/pandory/tests/track_jump.cpp)
     set_property(SOURCE ports/pandory/pandory_port.cpp src/code_800029B0.c APPEND PROPERTY COMPILE_DEFINITIONS PANDORY_TEST=1)

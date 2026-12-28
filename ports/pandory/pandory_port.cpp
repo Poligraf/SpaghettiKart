@@ -10,8 +10,10 @@
 #include "ship/Context.h"
 #include "ship/config/Config.h"
 #include "pandory_port.h"
+#include "vblank.h"
 
 extern "C" {
+extern void (*gPandoryBeforeSwap)(void), (*gPandoryAfterSwap)(void); // libultraship, gfx_sdl2.cpp
 extern int gPandorySkipPicture;    // libultraship, Fast3dWindow.cpp
 extern size_t PandoryTrimSprites(size_t maxBytes); // libultraship, interpreter.cpp
 extern int gPandoryDraws, gPandoryTris; // libultraship, gfx_opengl.cpp
@@ -46,7 +48,18 @@ static int sFrames, sSkipped, sTimed; // sTimed: pictures whose time inside the 
 static double sWindowStart;
 static int sWindowState = -1;
 
+// The pace by the display's refresh: a picture is handed over every second refresh. A timer of 33.3 ms beside a display of
+// 59.5 Hz leaves a picture on the screen for one refresh or three every two seconds, and more often when the work varies.
+static bool sVblank, sSwapped;
+static double sWaitBefore; // sWait when the frame began
+static double sWaitInSwap; // waited since the last mark
+static unsigned sTarget, sShown; // the refresh to hand the next picture over at; the count when the last one was shown
+static int sLateRefreshes, sUneven;
+static void before_swap(void);
+static void after_swap(void);
+
 static void window_reset(double t) {
+    sUneven = 0;
     sLogic = sLists = sDraw = sGui = sSwap = sAudioWait = sWait = sBusyWorst = 0;
     sAudioCpu = 0;
     sFrames = sSkipped = sTimed = 0;
@@ -68,6 +81,15 @@ static void init_once() {
     sPace = env_int("SPAGHETTIKART_PACE", 1);
     sSpriteMax = (size_t)env_int("SPAGHETTIKART_SPRITES_MB", 12) << 20;
     fprintf(stderr, "kart sprites: at most %d MB kept\n", (int)(sSpriteMax >> 20));
+    double period = 0;
+    if (sPace && env_int("SPAGHETTIKART_VBLANK", 1) && vb_open(&period)) {
+        sVblank = true;
+        fprintf(stderr, "pace: the display's refresh, %.2f Hz, a picture every second one\n", 1000 / period);
+        gPandoryBeforeSwap = before_swap;
+        gPandoryAfterSwap = after_swap;
+    } else {
+        fprintf(stderr, "pace: %s\n", sPace ? "a timer, 30 pictures a second" : "none");
+    }
     gPandoryScreens = env_int("SPAGHETTIKART_SCREENS", 0);
     fprintf(stderr, "trackside screens: %s\n", gPandoryScreens ? "live" : "off");
     fprintf(stderr, "frame skip: %s (%d in a row at most)\n", sSkipMost ? "on" : "off", sSkipMost);
@@ -82,7 +104,8 @@ void pandory_audio_ms(double ms) {
 void pandory_mark(int event) {
     double t = now_ms();
     // The picture is drawn while the lists are being finished: count that time once, as drawing.
-    double drawn = gPandoryRunMs + gPandoryGuiMs + gPandorySwapMs;
+    double drawn = gPandoryRunMs + gPandoryGuiMs + gPandorySwapMs + sWaitInSwap;
+    sWaitInSwap = 0;
     if (event == 1) {
         sLogic += t - sMark - drawn;
     } else if (event == 2) {
@@ -95,8 +118,46 @@ void pandory_mark(int event) {
     sMark = t;
 }
 
+static void before_swap(void) {
+    sSwapped = true;
+    if (!sVblank) {
+        return;
+    }
+    const double t = now_ms();
+    const unsigned count = vb_count();
+    if (count == 0xFFFFFFFFu) { // the timer paces from here on
+        sVblank = false;
+        return;
+    }
+    int late = (int)(count - sTarget);
+    if (sTarget == 0 || late > 6 || late < -6) { // the first picture, or after loading: do not run after it
+        sTarget = count;
+        late = 0;
+    }
+    if (late < 0) {
+        vb_wait_until(sTarget);
+        late = 0;
+        const double waited = now_ms() - t;
+        sWait += waited;
+        gPandorySwapMs -= waited; // it is not the swap's time
+        sWaitInSwap += waited;
+    }
+    sLateRefreshes = late;
+    sTarget += 2;
+}
+
+static void after_swap(void) {
+    const unsigned count = sVblank ? vb_count() : 0;
+    if (count != 0 && sShown != 0 && count - sShown != 2) {
+        sUneven++;
+    }
+    sShown = count;
+}
+
 void pandory_frame_begin(void) {
     init_once();
+    sSwapped = false;
+    sWaitBefore = sWait;
     sBegin = sMark = now_ms();
     if (sDeadline == 0) {
         sDeadline = sBegin + FRAME_MS;
@@ -122,7 +183,7 @@ void pandory_frame_end(double audioWaitMs) {
     pandory_state_probe();
 #endif
     double t = now_ms();
-    double busy = t - sBegin;
+    double busy = t - sBegin - (sWait - sWaitBefore);
     sAudioWait += audioWaitMs;
     if (busy > sBusyWorst) sBusyWorst = busy;
     sFrames++;
@@ -130,11 +191,25 @@ void pandory_frame_end(double audioWaitMs) {
     else if (gPandoryTimeGl) sTimed++;
 
     // Pace. More than half a frame late: the next picture is not drawn, at most sSkipMost in a row.
-    double late = t - sDeadline;
-    if (late < 0 && sPace) {
-        timespec ts = { 0, (long)(-late * 1e6) };
-        nanosleep(&ts, nullptr);
-        sWait += now_ms() - t;
+    double late;
+    if (sVblank) {
+        if (!sSwapped) { // no picture this time: its refresh passes all the same
+            const unsigned count = vb_count();
+            sLateRefreshes = (int)(count - sTarget);
+            if (sLateRefreshes < 0 && !gPandorySkipPicture) {
+                vb_wait_until(sTarget);
+                sWait += now_ms() - t;
+            }
+            sTarget += 2;
+        }
+        late = sLateRefreshes >= 1 && sLateRefreshes <= 6 ? FRAME_MS : 0;
+    } else {
+        late = t - sDeadline;
+        if (late < 0 && sPace) {
+            timespec ts = { 0, (long)(-late * 1e6) };
+            nanosleep(&ts, nullptr);
+            sWait += now_ms() - t;
+        }
     }
     bool racing = gGamestate == 4 && gIsGamePaused == 0;
     if (racing && late > FRAME_MS / 2 && sSkipsInRow < sSkipMost) {
@@ -165,10 +240,10 @@ void pandory_frame_end(double audioWaitMs) {
             double n = sFrames, d = drawn ? drawn : 1, sec = (t - sWindowStart) / 1000;
             fprintf(stderr,
                     "profile: %.1f steps/s (30 = full speed), %.1f pictures/s | a frame: logic %.1f lists %.1f | a drawn picture: draw %.1f (GL driver %.1f, textures %.1f) "
-                    "gui %.1f present %.1f, %d draws %d triangles | sound %.1f (own thread) waited %.1f | idle %.1f worst %.0f ms | %d of %d pictures skipped | "
+                    "gui %.1f present %.1f, %d draws %d triangles | sound %.1f (own thread) waited %.1f | idle %.1f worst %.0f ms | %d of %d pictures skipped, %d not after two refreshes | "
                     "state %d | rss %d MB, sprites %.1f MB, pool %d KB\n",
                     n / sec, drawn / sec, sLogic / n, sLists / n, sDraw / d, sTimed ? gPandoryGlNs / 1e6 / sTimed : 0.0, sTimed ? gPandoryTexNs / 1e6 / sTimed : 0.0, sGui / d, sSwap / d, (int)(gPandoryDraws / d), (int)(gPandoryTris / d), sAudioCpu.load() / n, sAudioWait / n,
-                    sWait / n, sBusyWorst, sSkipped, sFrames, (int)gGamestate, rss_kb() / 1024, sSpriteBytes / 1048576.0,
+                    sWait / n, sBusyWorst, sSkipped, sFrames, sUneven, (int)gGamestate, rss_kb() / 1024, sSpriteBytes / 1048576.0,
                     (int)((gNextFreeMemoryAddress - gPandoryPoolStart) / 1024));
         }
         window_reset(t);
