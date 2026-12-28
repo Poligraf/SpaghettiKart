@@ -3,8 +3,8 @@
 usage: pgo_train.py <Spaghettify> <shim-arm.so> <folder with the .o2r files> <work folder>"""
 import concurrent.futures as cf, os, shutil, subprocess, sys
 exe, shim, data, work = map(os.path.abspath, sys.argv[1:5]); PDX = os.environ.get("PDX", "/opt/pandorydx")
-# players, tracks: two-player races weigh most, they are what is slow. Tracks not listed here are left for the measurement.
-RUNS = [(2, 4), (2, 12), (2, 0), (2, 10), (2, 8), (1, 4), (1, 1), (1, 11)]
+# players, tracks: every Grand Prix track with two players and with one (RUNS="2:4,1:0" in the environment: only those)
+RUNS = [tuple(map(int, x.split(":"))) for x in os.environ["RUNS"].split(",")] if os.environ.get("RUNS") else [(p, t) for p in (2, 1) for t in range(16)]
 END = int(os.environ.get("END", 4200))
 def tap(f, k, n=6): return [(f, k, "d"), (f + n, k, "u")]
 def keys(p):
