@@ -19,7 +19,7 @@ if [ "${1:-device}" = host ]; then
   B=$WORK/build/host; D=$WORK/build/deps-host
   cmake -S "$SRC" -B "$B" -G Ninja $L -DCMAKE_PREFIX_PATH="$D" -DPANDORY_TEST=ON $EXTRA
 elif [ "$1" = host-asan ] || [ "$1" = host-tsan ]; then # the PC build with checks for memory errors, or for data races between threads
-  B=$WORK/build/$1; D=$WORK/build/deps-host; F="-fsanitize=address,undefined -fno-sanitize=alignment,vptr"; [ "$1" = host-tsan ] && F="-fsanitize=thread"
+  B=$WORK/build/$1; D=$WORK/build/deps-host; F="-fsanitize=address,undefined -fsanitize-recover=address -fno-sanitize=alignment,vptr"; [ "$1" = host-tsan ] && F="-fsanitize=thread"
   cmake -S "$SRC" -B "$B" -G Ninja $L -DCMAKE_PREFIX_PATH="$D" -DPANDORY_TEST=ON -DCMAKE_C_FLAGS_RELEASE="-O1 -g $F" -DCMAKE_CXX_FLAGS_RELEASE="-O1 -g $F" -DCMAKE_EXE_LINKER_FLAGS="$F" $EXTRA
 else
   export PATH="$KIT/usr/bin:$PATH" LD_LIBRARY_PATH="$KIT/host-lib"
