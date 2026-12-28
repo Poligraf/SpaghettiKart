@@ -45,6 +45,8 @@ done
 # SPAGHETTIKART_SCREENS=1 shows live pictures on the big trackside screens (slow).
 # SPAGHETTIKART_VBLANK=0 paces by a timer and not by the display's refresh.
 # The log goes through a pipe: the card is slow to write, and the game must not wait for it.
+# The game data into memory while the game starts: later the pictures of the karts need not wait for the card.
+cat mk64.o2r > /dev/null 2>&1 &
 RC="/tmp/spaghettikart.rc.$$"
 {
     trap : TERM INT HUP
@@ -52,7 +54,7 @@ RC="/tmp/spaghettikart.rc.$$"
     SPAGHETTIKART_FRAMESKIP="${SPAGHETTIKART_FRAMESKIP:-1}" \
         ./"$BIN_NAME" "$@" 2>&1
     echo $? > "$RC"
-} | cat >> "$LOG"
+} | { trap '' TERM INT HUP; cat >> "$LOG"; }   # it outlives the game, or the game's last lines would find nobody
 EXIT_CODE="$(cat "$RC" 2>/dev/null)"; EXIT_CODE="${EXIT_CODE:-1}"; rm -f "$RC"
 for D in $CLOCKS; do echo "${D##*=}" > "${D%=*}/governor" 2>/dev/null; done
 echo "${BIN_NAME} exit code: $EXIT_CODE (128 + n: killed by signal n)" >> "$LOG"
