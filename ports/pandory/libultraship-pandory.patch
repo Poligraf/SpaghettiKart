@@ -38,7 +38,7 @@ index 02301f13..63ca6982 100644
      target_link_libraries(ImGui PUBLIC ${OPENGL_opengl_LIBRARY})
  endif()
 diff --git a/include/fast/backends/gfx_opengl.h b/include/fast/backends/gfx_opengl.h
-index af24c702..8e1569bd 100644
+index af24c702..28ad872d 100644
 --- a/include/fast/backends/gfx_opengl.h
 +++ b/include/fast/backends/gfx_opengl.h
 @@ -16,6 +16,10 @@
@@ -52,7 +52,24 @@ index af24c702..8e1569bd 100644
  #elif USE_OPENGLES
  #include <SDL2/SDL.h>
  #include <GLES3/gl3.h>
-@@ -48,6 +52,7 @@ struct FramebufferOGL {
+@@ -39,6 +43,16 @@ struct ShaderProgram {
+     GLint texture_width_location;
+     GLint texture_height_location;
+     GLint texture_filtering_location;
++#ifdef PANDORY
++    GLint textureLowLocation; // half a texel of each texture (the clamping shaders)
++    uint8_t stride;           // bytes of a vertex; colours are four bytes, everything else floats
++    bool attribIsColor[16];
++    // what the program's uniforms hold: they are sent only when they change
++    bool uniformsSet;
++    float primDepth, noiseScale;
++    uint32_t frameCount;
++    GLint filtering[2], width[2], height[2];
++#endif
+ };
+ 
+ struct FramebufferOGL {
+@@ -48,6 +62,7 @@ struct FramebufferOGL {
      bool invertY;
  
      GLuint fbo, clrbuf, clrbufMsaa, rbo;
@@ -60,7 +77,20 @@ index af24c702..8e1569bd 100644
  };
  
  struct TextureInfo {
-@@ -113,13 +118,13 @@ class GfxRenderingAPIOGL final : public GfxRenderingAPI {
+@@ -106,6 +121,12 @@ class GfxRenderingAPIOGL final : public GfxRenderingAPI {
+     ImTextureID GetTextureById(int id) override;
+ 
+   private:
++#ifdef PANDORY
++    void SetAttribs(ShaderProgram* prg);
++    uint32_t mEnabledAttribs = 0; // one bit each
++    bool mUseVbo = false;         // SPAGHETTIKART_VBO=1: a buffer filled for every draw, as before
++    const float* mVertices = nullptr;
++#endif
+     void SetUniforms(ShaderProgram* prg) const;
+     std::string BuildFsShader(const CCFeatures& cc_features);
+     void SetPerDrawUniforms();
+@@ -113,13 +134,13 @@ class GfxRenderingAPIOGL final : public GfxRenderingAPI {
      std::vector<TextureInfo> textures;
      GLuint mCurrentTextureIds[SHADER_MAX_TEXTURES] = {};
      GLuint mLastBoundTextures[SHADER_MAX_TEXTURES] = {};
@@ -76,7 +106,7 @@ index af24c702..8e1569bd 100644
      ShaderProgram* mLastLoadedShader = nullptr;
  
      GLuint mOpenglVbo = 0;
-@@ -138,6 +143,19 @@ class GfxRenderingAPIOGL final : public GfxRenderingAPI {
+@@ -138,6 +159,19 @@ class GfxRenderingAPIOGL final : public GfxRenderingAPI {
      GLuint mPixelDepthRb = 0;
      GLuint mPixelDepthFb = 0;
      size_t mPixelDepthRbSize = 0;
@@ -96,6 +126,55 @@ index af24c702..8e1569bd 100644
  };
  
  } // namespace Fast
+diff --git a/include/fast/interpreter.h b/include/fast/interpreter.h
+index 5d87f4ef..ede1e81e 100644
+--- a/include/fast/interpreter.h
++++ b/include/fast/interpreter.h
+@@ -219,8 +219,32 @@ struct LoadedVertex {
+     float u, v;
+     struct RGBA color;
+     uint8_t clip_rej;
++#ifdef PANDORY
++    float px, py; // x / w and y / w: the culling of every triangle that uses the vertex needs them
++#endif
+ };
+ 
++#ifdef PANDORY
++// What a triangle's vertices are made with. Worked out once, and again only after a command that can change it.
++struct PandoryTriangle {
++    bool dirty = true, isRect = false, lod = false, zFrom0 = false;
++    float ySign = 1;
++    int numTextures = 0;
++    struct {
++        float scaleU, scaleV, offU, offV, invW, invH, clampS, clampT;
++        bool hasClampS, hasClampT;
++    } tex[2];
++    int numColors = 0;
++    struct {
++        uint32_t shade, fixed; // bytes r, g, b, a: (the vertex's colour & shade) | fixed
++    } colors[2 + 7];
++    // for a colour that depends on the triangle's distance
++    const struct ColorCombiner* comb = nullptr;
++    bool useAlpha = false, useFog = false, useBlendColor = false, useGrayscale = false;
++    uint8_t numInputs = 0;
++};
++#endif
++
+ struct RawTexMetadata {
+     uint16_t width, height;
+     float h_byte_scale = 1, v_pixel_scale = 1;
+@@ -518,6 +542,11 @@ class Interpreter {
+ 
+     unsigned int mMsaaLevel = 1;
+     bool mDroppedFrame{};
++#ifdef PANDORY
++    PandoryTriangle mTri;
++    void PandoryPrepareTriangle(bool is_rect);
++    void PandoryColors(float w);
++#endif
+     float* mBufVbo; // 3 vertices in a triangle and 32 floats per vtx
+     size_t mBufVboLen{};
+     size_t mBufVboNumTris{};
 diff --git a/include/ship/controller/controldevice/controller/mapping/keyboard/PandoryKeys.h b/include/ship/controller/controldevice/controller/mapping/keyboard/PandoryKeys.h
 new file mode 100644
 index 00000000..59c0dd00
@@ -304,7 +383,7 @@ index 2b77a5f2..f35a2031 100644
      return true;
  }
 diff --git a/src/fast/backends/gfx_opengl.cpp b/src/fast/backends/gfx_opengl.cpp
-index ad9b1dde..853fd6c1 100644
+index ad9b1dde..64ed35ca 100644
 --- a/src/fast/backends/gfx_opengl.cpp
 +++ b/src/fast/backends/gfx_opengl.cpp
 @@ -1,3 +1,4 @@
@@ -349,7 +428,184 @@ index ad9b1dde..853fd6c1 100644
  int GfxRenderingAPIOGL::GetMaxTextureSize() {
      GLint max_texture_size;
      glGetIntegerv(GL_MAX_TEXTURE_SIZE, &max_texture_size);
-@@ -284,13 +308,23 @@ std::string GfxRenderingAPIOGL::BuildFsShader(const CCFeatures& cc_features) {
+@@ -42,6 +66,7 @@ GfxClipParameters GfxRenderingAPIOGL::GetClipParameters() {
+     return { false, mFrameBuffers[mCurrentFrameBuffer].invertY };
+ }
+ 
++#ifndef PANDORY
+ static void VertexArraySetAttribs(ShaderProgram* prg) {
+     size_t numFloats = prg->numFloats;
+     size_t pos = 0;
+@@ -55,7 +80,92 @@ static void VertexArraySetAttribs(ShaderProgram* prg) {
+         pos += prg->attribSizes[i];
+     }
+ }
++#endif
++
++#ifdef PANDORY
++// Only what changes is sent: the driver's own cost for every call is most of what a small draw costs.
++void GfxRenderingAPIOGL::SetAttribs(ShaderProgram* prg) {
++    const uint32_t wanted = (1u << prg->numAttribs) - 1; // the slots are given in order, see CreateAndLoadNewShader
++    for (uint32_t i = 0, change = wanted ^ mEnabledAttribs; change != 0; i++, change >>= 1) {
++        if (change & 1) {
++            if (wanted & (1u << i)) {
++                glEnableVertexAttribArray(i);
++            } else {
++                glDisableVertexAttribArray(i);
++            }
++        }
++    }
++    mEnabledAttribs = wanted;
++    const uint8_t* at = mUseVbo ? nullptr : (const uint8_t*)mVertices;
++    for (int i = 0; i < prg->numAttribs; i++) {
++        if (prg->attribIsColor[i]) {
++            glVertexAttribPointer(i, 4, GL_UNSIGNED_BYTE, GL_TRUE, prg->stride, at);
++            at += 4;
++        } else {
++            glVertexAttribPointer(i, prg->attribSizes[i], GL_FLOAT, GL_FALSE, prg->stride, at);
++            at += prg->attribSizes[i] * sizeof(float);
++        }
++    }
++}
+ 
++void GfxRenderingAPIOGL::SetUniforms(ShaderProgram* prg) const {
++    if (prg->frameCountLocation >= 0 && (!prg->uniformsSet || prg->frameCount != mFrameCount)) {
++        glUniform1i(prg->frameCountLocation, prg->frameCount = mFrameCount);
++    }
++    if (prg->noiseScaleLocation >= 0 && (!prg->uniformsSet || prg->noiseScale != mCurrentNoiseScale)) {
++        glUniform1f(prg->noiseScaleLocation, prg->noiseScale = mCurrentNoiseScale);
++    }
++}
++
++void GfxRenderingAPIOGL::SetPerDrawUniforms() {
++    ShaderProgram* prg = mCurrentShaderProgram;
++    if (prg->prim_depth_location >= 0 && (!prg->uniformsSet || prg->primDepth != mCurrentPrimDepth)) {
++        glUniform1f(prg->prim_depth_location, prg->primDepth = mCurrentPrimDepth);
++    }
++    if ((prg->usedTextures[0] || prg->usedTextures[1]) &&
++        (prg->texture_filtering_location >= 0 || prg->texture_width_location >= 0 || prg->texture_height_location >= 0 ||
++         prg->textureLowLocation >= 0)) {
++        const TextureInfo &a = textures[mCurrentTextureIds[0]], &b = textures[mCurrentTextureIds[1]];
++        const GLint filtering[2] = { a.filtering, b.filtering }, width[2] = { a.width, b.width },
++                    height[2] = { a.height, b.height };
++        if (prg->texture_filtering_location >= 0 &&
++            (!prg->uniformsSet || memcmp(prg->filtering, filtering, sizeof(filtering)) != 0)) {
++            memcpy(prg->filtering, filtering, sizeof(filtering));
++            glUniform1iv(prg->texture_filtering_location, 2, filtering);
++        }
++        if (!prg->uniformsSet || memcmp(prg->width, width, sizeof(width)) != 0 ||
++            memcmp(prg->height, height, sizeof(height)) != 0) {
++            memcpy(prg->width, width, sizeof(width));
++            memcpy(prg->height, height, sizeof(height));
++            if (prg->texture_width_location >= 0) {
++                glUniform1iv(prg->texture_width_location, 2, width);
++            }
++            if (prg->texture_height_location >= 0) {
++                glUniform1iv(prg->texture_height_location, 2, height);
++            }
++            if (prg->textureLowLocation >= 0) {
++                const GLfloat low[4] = { 0.5f / std::max(width[0], 1), 0.5f / std::max(height[0], 1),
++                                         0.5f / std::max(width[1], 1), 0.5f / std::max(height[1], 1) };
++                glUniform2fv(prg->textureLowLocation, 2, low);
++            }
++        }
++    }
++    prg->uniformsSet = true;
++}
++
++void GfxRenderingAPIOGL::UnloadShader(ShaderProgram*) {
++}
++
++void GfxRenderingAPIOGL::LoadShader(ShaderProgram* new_prg) {
++    mCurrentShaderProgram = new_prg;
++    if (new_prg != mLastLoadedShader) {
++        glUseProgram(new_prg->openglProgramId);
++        SetAttribs(new_prg);
++        mLastLoadedShader = new_prg;
++    }
++    SetUniforms(new_prg);
++}
++#else
+ void GfxRenderingAPIOGL::SetUniforms(ShaderProgram* prg) const {
+     glUniform1i(prg->frameCountLocation, mFrameCount);
+     glUniform1f(prg->noiseScaleLocation, mCurrentNoiseScale);
+@@ -97,6 +207,7 @@ void GfxRenderingAPIOGL::LoadShader(ShaderProgram* new_prg) {
+     }
+     SetUniforms(new_prg);
+ }
++#endif
+ 
+ #define RAND_NOISE "((random(vec3(floor(gl_FragCoord.xy * noise_scale), float(frame_count))) + 1.0) / 2.0)"
+ 
+@@ -236,7 +347,57 @@ std::optional<std::string> opengl_include_fs(const std::string& path) {
+     return *inc;
+ }
+ 
++#ifdef PANDORY
++// The range each combiner formula can have, from the ranges of its operands (colours, textures and noise are 0 to 1): the N64's
++// wrap around and the clamp are left out of the shader where they cannot change anything. They are most of its cost otherwise.
++struct PandoryRanges {
++    bool wrap2[2], wrap[2], clamp[2]; // before the second cycle, at the end; [0] colour, [1] alpha
++};
++static PandoryRanges PandoryFindRanges(const CCFeatures& f) {
++    PandoryRanges out;
++    for (int part = 0; part < 2; part++) {
++        float lo = 0, hi = 1; // the combined colour so far
++        out.wrap2[part] = false;
++        for (int c = 0; c < (f.opt_2cyc ? 2 : 1); c++) {
++            const int* o = f.c[c][part];
++            if (c == 1) {
++                const float low = o[2] == SHADER_COMBINED ? -1.01f : -0.51f, high = o[2] == SHADER_COMBINED ? 1.01f : 1.51f;
++                out.wrap2[part] = lo < low || hi >= high;
++                if (out.wrap2[part]) {
++                    lo = low, hi = high;
++                }
++            }
++            float l[4], h[4];
++            for (int i = 0; i < 4; i++) {
++                l[i] = o[i] == SHADER_COMBINED ? lo : o[i] == SHADER_1 ? 1.0f : 0.0f;
++                h[i] = o[i] == SHADER_COMBINED ? hi : o[i] == SHADER_0 ? 0.0f : 1.0f;
++            }
++            if (f.do_single[c][part]) {
++                lo = l[3], hi = h[3];
++            } else if (!f.do_multiply[c][part] && f.do_mix[c][part] && l[2] >= 0 && h[2] <= 1) {
++                lo = std::min(l[0], l[1]), hi = std::max(h[0], h[1]);
++            } else { // (a - b) * c + d; a * c is the same with b = d = 0
++                const float x = l[0] - h[1], y = h[0] - l[1];
++                lo = std::min({ x * l[2], x * h[2], y * l[2], y * h[2] }) + l[3];
++                hi = std::max({ x * l[2], x * h[2], y * l[2], y * h[2] }) + h[3];
++            }
++        }
++        out.wrap[part] = lo < -0.51f || hi >= 1.51f;
++        out.clamp[part] = lo < 0 || hi > 1;
++    }
++    return out;
++}
++#endif
++
+ std::string GfxRenderingAPIOGL::BuildFsShader(const CCFeatures& cc_features) {
++#ifdef PANDORY
++    PandoryRanges ranges = PandoryFindRanges(cc_features);
++    if (getenv("SPAGHETTIKART_SHADER_WRAP") != nullptr) { // for comparison: as before, everywhere
++        ranges = { { true, true }, { true, true }, { true, true } };
++    }
++#else
++    struct { bool wrap2[2] = { true, true }, wrap[2] = { true, true }, clamp[2] = { true, true }; } ranges;
++#endif
+     prism::Processor processor;
+     prism::ContextItems mContext = {
+         { "VERTEX_SHADER", false },
+@@ -259,6 +420,9 @@ std::string GfxRenderingAPIOGL::BuildFsShader(const CCFeatures& cc_features) {
+         { "o_do_single", M_ARRAY(cc_features.do_single, bool, 2, 2) },
+         { "o_do_multiply", M_ARRAY(cc_features.do_multiply, bool, 2, 2) },
+         { "o_color_alpha_same", M_ARRAY(cc_features.color_alpha_same, bool, 2) },
++        { "o_wrap2", M_ARRAY(ranges.wrap2, bool, 2) },
++        { "o_wrap", M_ARRAY(ranges.wrap, bool, 2) },
++        { "o_clamp01", M_ARRAY(ranges.clamp, bool, 2) },
+         { "FILTER_THREE_POINT", FILTER_THREE_POINT },
+         { "FILTER_LINEAR", FILTER_LINEAR },
+         { "FILTER_NONE", FILTER_NONE },
+@@ -284,13 +448,23 @@ std::string GfxRenderingAPIOGL::BuildFsShader(const CCFeatures& cc_features) {
          { "GLSL_VERSION", "#version 410 core" },
          { "attr", "in" },
          { "opengles", false },
@@ -373,7 +629,7 @@ index ad9b1dde..853fd6c1 100644
          { "core_opengl", false },
          { "texture", "texture" },
          { "vOutColor", "vOutColor" },
-@@ -298,6 +332,7 @@ std::string GfxRenderingAPIOGL::BuildFsShader(const CCFeatures& cc_features) {
+@@ -298,6 +472,7 @@ std::string GfxRenderingAPIOGL::BuildFsShader(const CCFeatures& cc_features) {
          { "GLSL_VERSION", "#version 130" },
          { "attr", "varying" },
          { "opengles", false },
@@ -381,7 +637,7 @@ index ad9b1dde..853fd6c1 100644
          { "core_opengl", false },
          { "texture", "texture2D" },
          { "vOutColor", "gl_FragColor" },
-@@ -350,22 +385,32 @@ static std::string BuildVsShader(const CCFeatures& cc_features) {
+@@ -350,22 +525,32 @@ static std::string BuildVsShader(const CCFeatures& cc_features) {
                                       { "o_grayscale", cc_features.opt_grayscale },
                                       { "o_alpha", cc_features.opt_alpha },
                                       { "o_inputs", cc_features.numInputs },
@@ -417,7 +673,17 @@ index ad9b1dde..853fd6c1 100644
  #endif
      };
      processor.populate(mContext);
-@@ -419,10 +464,10 @@ ShaderProgram* GfxRenderingAPIOGL::CreateAndLoadNewShader(uint64_t shader_id0, u
+@@ -401,6 +586,9 @@ static std::string BuildVsShader(const CCFeatures& cc_features) {
+ 
+ void GfxRenderingAPIOGL::ClearShaderCache() {
+     mShaderProgramPool.clear();
++#ifdef PANDORY
++    mCurrentShaderProgram = mLastLoadedShader = nullptr; // they were in the pool
++#endif
+ }
+ 
+ ShaderProgram* GfxRenderingAPIOGL::CreateAndLoadNewShader(uint64_t shader_id0, uint64_t shader_id1) {
+@@ -419,10 +607,10 @@ ShaderProgram* GfxRenderingAPIOGL::CreateAndLoadNewShader(uint64_t shader_id0, u
      if (!success) {
          GLint max_length = 0;
          glGetShaderiv(vertex_shader, GL_INFO_LOG_LENGTH, &max_length);
@@ -432,7 +698,7 @@ index ad9b1dde..853fd6c1 100644
          abort();
      }
  
-@@ -433,10 +478,10 @@ ShaderProgram* GfxRenderingAPIOGL::CreateAndLoadNewShader(uint64_t shader_id0, u
+@@ -433,17 +621,53 @@ ShaderProgram* GfxRenderingAPIOGL::CreateAndLoadNewShader(uint64_t shader_id0, u
      if (!success) {
          GLint max_length = 0;
          glGetShaderiv(fragment_shader, GL_INFO_LOG_LENGTH, &max_length);
@@ -446,9 +712,35 @@ index ad9b1dde..853fd6c1 100644
          abort();
      }
  
-@@ -444,6 +489,16 @@ ShaderProgram* GfxRenderingAPIOGL::CreateAndLoadNewShader(uint64_t shader_id0, u
+     GLuint shader_program = glCreateProgram();
      glAttachShader(shader_program, vertex_shader);
      glAttachShader(shader_program, fragment_shader);
++#ifdef PANDORY
++    // The attributes in the order of the vertex, each in the slot of its place: most programs then use the same slots.
++    std::vector<std::pair<std::string, bool>> slots = { { "aVtxPos", false } }; // name, is it a colour
++    for (int i = 0; i < 2; i++) {
++        if (cc_features.usedTextures[i]) {
++            slots.push_back({ "aTexCoord" + std::to_string(i), false });
++            for (int j = 0; j < 2; j++) {
++                if (cc_features.clamp[i][j]) {
++                    slots.push_back({ std::string(j == 0 ? "aTexClampS" : "aTexClampT") + std::to_string(i), false });
++                }
++            }
++        }
++    }
++    if (cc_features.opt_fog) {
++        slots.push_back({ "aFog", true });
++    }
++    if (cc_features.opt_grayscale) {
++        slots.push_back({ "aGrayscaleColor", true });
++    }
++    for (int i = 0; i < cc_features.numInputs; i++) {
++        slots.push_back({ "aInput" + std::to_string(i + 1), true });
++    }
++    for (size_t i = 0; i < slots.size(); i++) {
++        glBindAttribLocation(shader_program, i, slots[i].first.c_str());
++    }
++#endif
      glLinkProgram(shader_program);
 +    glGetProgramiv(shader_program, GL_LINK_STATUS, &success);
 +    if (!success) {
@@ -463,7 +755,23 @@ index ad9b1dde..853fd6c1 100644
  
      size_t cnt = 0;
  
-@@ -574,16 +629,39 @@ void GfxRenderingAPIOGL::SelectTexture(int tile, GLuint texture_id) {
+@@ -501,6 +725,15 @@ ShaderProgram* GfxRenderingAPIOGL::CreateAndLoadNewShader(uint64_t shader_id0, u
+     prg->usedTextures[5] = cc_features.used_blend[1];
+     prg->numFloats = numFloats;
+     prg->numAttribs = cnt;
++#ifdef PANDORY
++    prg->stride = 0;
++    prg->uniformsSet = false;
++    for (size_t i = 0; i < cnt; i++) {
++        prg->attribIsColor[i] = slots[i].second;
++        prg->stride += slots[i].second ? 4 : prg->attribSizes[i] * sizeof(float);
++    }
++    prg->textureLowLocation = glGetUniformLocation(shader_program, "texture_low");
++#endif
+ 
+     prg->frameCountLocation = glGetUniformLocation(shader_program, "frame_count");
+     prg->noiseScaleLocation = glGetUniformLocation(shader_program, "noise_scale");
+@@ -574,16 +807,39 @@ void GfxRenderingAPIOGL::SelectTexture(int tile, GLuint texture_id) {
      mCurrentTile = tile;
  }
  
@@ -505,7 +813,7 @@ index ad9b1dde..853fd6c1 100644
  #define GL_MIRROR_CLAMP_TO_EDGE 0x8743
  #endif
  
-@@ -700,11 +778,21 @@ void GfxRenderingAPIOGL::DrawTriangles(float buf_vbo[], size_t buf_vbo_len, size
+@@ -700,11 +956,30 @@ void GfxRenderingAPIOGL::DrawTriangles(float buf_vbo[], size_t buf_vbo_len, size
          }
      }
  
@@ -518,8 +826,17 @@ index ad9b1dde..853fd6c1 100644
 +#endif
      SetPerDrawUniforms();
  
++#ifdef PANDORY
++    if (mUseVbo) {
++        glBufferData(GL_ARRAY_BUFFER, sizeof(float) * buf_vbo_len, buf_vbo, GL_STREAM_DRAW);
++    } else if (buf_vbo != mVertices) { // the driver reads the vertices where they are; the place is always the same
++        mVertices = buf_vbo;
++        SetAttribs(mCurrentShaderProgram);
++    }
++#else
      // printf("flushing %d tris\n", buf_vbo_num_tris);
      glBufferData(GL_ARRAY_BUFFER, sizeof(float) * buf_vbo_len, buf_vbo, GL_STREAM_DRAW);
++#endif
      glDrawArrays(GL_TRIANGLES, 0, 3 * buf_vbo_num_tris);
 +#ifdef PANDORY
 +    if (gPandoryTimeGl) gPandoryGlNs += PandoryNs() - pandoryT0;
@@ -527,16 +844,27 @@ index ad9b1dde..853fd6c1 100644
  }
  
  void GfxRenderingAPIOGL::Init() {
-@@ -715,7 +803,7 @@ void GfxRenderingAPIOGL::Init() {
+@@ -712,10 +987,18 @@ void GfxRenderingAPIOGL::Init() {
+     glewInit();
+ #endif
+ 
++#ifdef PANDORY
++    mUseVbo = getenv("SPAGHETTIKART_VBO") != nullptr && atoi(getenv("SPAGHETTIKART_VBO")) != 0;
++    if (mUseVbo) {
++        glGenBuffers(1, &mOpenglVbo);
++    }
++    glBindBuffer(GL_ARRAY_BUFFER, mOpenglVbo); // 0: no buffer
++#else
      glGenBuffers(1, &mOpenglVbo);
      glBindBuffer(GL_ARRAY_BUFFER, mOpenglVbo);
++#endif
  
 -#if defined(__APPLE__) || defined(USE_OPENGLES)
 +#if defined(__APPLE__) || (defined(USE_OPENGLES) && !defined(USE_OPENGLES2))
      glGenVertexArrays(1, &mOpenglVao);
      glBindVertexArray(mOpenglVao);
  #endif
-@@ -728,6 +816,27 @@ void GfxRenderingAPIOGL::Init() {
+@@ -728,6 +1011,27 @@ void GfxRenderingAPIOGL::Init() {
  
      mFrameBuffers.resize(1); // for the default screen buffer
  
@@ -564,7 +892,7 @@ index ad9b1dde..853fd6c1 100644
      glGenRenderbuffers(1, &mPixelDepthRb);
      glBindRenderbuffer(GL_RENDERBUFFER, mPixelDepthRb);
      glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8, 1, 1);
-@@ -741,6 +850,7 @@ void GfxRenderingAPIOGL::Init() {
+@@ -741,6 +1045,7 @@ void GfxRenderingAPIOGL::Init() {
      mPixelDepthRbSize = 1;
  
      glGetIntegerv(GL_MAX_SAMPLES, &mMaxMsaaLevel);
@@ -572,7 +900,7 @@ index ad9b1dde..853fd6c1 100644
  }
  
  void GfxRenderingAPIOGL::OnResize() {
-@@ -752,6 +862,13 @@ void GfxRenderingAPIOGL::StartFrame() {
+@@ -752,6 +1057,13 @@ void GfxRenderingAPIOGL::StartFrame() {
  
  void GfxRenderingAPIOGL::EndFrame() {
      glFlush();
@@ -586,7 +914,7 @@ index ad9b1dde..853fd6c1 100644
  }
  
  void GfxRenderingAPIOGL::FinishRender() {
-@@ -761,9 +878,14 @@ int GfxRenderingAPIOGL::CreateFramebuffer() {
+@@ -761,9 +1073,14 @@ int GfxRenderingAPIOGL::CreateFramebuffer() {
      GLuint clrbuf;
      glGenTextures(1, &clrbuf);
      glBindTexture(GL_TEXTURE_2D, clrbuf);
@@ -602,7 +930,7 @@ index ad9b1dde..853fd6c1 100644
      glBindTexture(GL_TEXTURE_2D, 0);
  
      GLuint clrbufMsaa;
-@@ -772,7 +894,7 @@ int GfxRenderingAPIOGL::CreateFramebuffer() {
+@@ -772,7 +1089,7 @@ int GfxRenderingAPIOGL::CreateFramebuffer() {
      GLuint rbo;
      glGenRenderbuffers(1, &rbo);
      glBindRenderbuffer(GL_RENDERBUFFER, rbo);
@@ -611,7 +939,7 @@ index ad9b1dde..853fd6c1 100644
      glBindRenderbuffer(GL_RENDERBUFFER, 0);
  
      GLuint fbo;
-@@ -804,14 +926,23 @@ void GfxRenderingAPIOGL::UpdateFramebufferParameters(int fb_id, uint32_t width,
+@@ -804,14 +1121,23 @@ void GfxRenderingAPIOGL::UpdateFramebufferParameters(int fb_id, uint32_t width,
          if (fb.width != width || fb.height != height || fb.msaa_level != msaa_level) {
              if (msaa_level <= 1) {
                  glBindTexture(GL_TEXTURE_2D, fb.clrbuf);
@@ -636,7 +964,7 @@ index ad9b1dde..853fd6c1 100644
              }
          }
  
-@@ -819,18 +950,37 @@ void GfxRenderingAPIOGL::UpdateFramebufferParameters(int fb_id, uint32_t width,
+@@ -819,18 +1145,37 @@ void GfxRenderingAPIOGL::UpdateFramebufferParameters(int fb_id, uint32_t width,
              (fb.width != width || fb.height != height || fb.msaa_level != msaa_level || !fb.has_depth_buffer)) {
              glBindRenderbuffer(GL_RENDERBUFFER, fb.rbo);
              if (msaa_level <= 1) {
@@ -677,7 +1005,7 @@ index ad9b1dde..853fd6c1 100644
      }
  
      fb.width = width;
-@@ -884,9 +1034,169 @@ void GfxRenderingAPIOGL::ClearDepthRegion(int x, int y, int w, int h) {
+@@ -884,9 +1229,182 @@ void GfxRenderingAPIOGL::ClearDepthRegion(int x, int y, int w, int h) {
      }
  }
  
@@ -784,6 +1112,14 @@ index ad9b1dde..853fd6c1 100644
 +    const GLboolean depthTest = glIsEnabled(GL_DEPTH_TEST);
 +    const GLboolean blend = glIsEnabled(GL_BLEND);
 +    const GLboolean cullFace = glIsEnabled(GL_CULL_FACE);
++#ifdef PANDORY
++    for (uint32_t i = 0; i < 16; i++) {
++        if (mEnabledAttribs & (1u << i)) {
++            glDisableVertexAttribArray(i);
++        }
++    }
++    mEnabledAttribs = 0;
++#else
 +    if (mLastLoadedShader != nullptr) {
 +        for (unsigned int i = 0; i < mLastLoadedShader->numAttribs; i++) {
 +            if (mLastLoadedShader->attribLocations[i] >= 0) {
@@ -791,6 +1127,7 @@ index ad9b1dde..853fd6c1 100644
 +            }
 +        }
 +    }
++#endif
 +
 +    glBindFramebuffer(GL_FRAMEBUFFER, dst.fbo);
 +    glViewport(0, 0, dst.width, dst.height);
@@ -814,7 +1151,11 @@ index ad9b1dde..853fd6c1 100644
 +    glBindBuffer(GL_ARRAY_BUFFER, mOpenglVbo);
 +    if (mLastLoadedShader != nullptr) {
 +        glUseProgram(mLastLoadedShader->openglProgramId);
++#ifdef PANDORY
++        SetAttribs(mLastLoadedShader);
++#else
 +        VertexArraySetAttribs(mLastLoadedShader);
++#endif
 +    }
 +    glBindTexture(GL_TEXTURE_2D, mLastBoundTextures[0]);
 +    glActiveTexture(GL_TEXTURE0 + std::max<int>(mLastActiveTexture, 0));
@@ -847,7 +1188,7 @@ index ad9b1dde..853fd6c1 100644
      glBindFramebuffer(GL_DRAW_FRAMEBUFFER, fb_dst.fbo);
      glBindFramebuffer(GL_READ_FRAMEBUFFER, fb_src.fbo);
  
-@@ -899,6 +1209,7 @@ void GfxRenderingAPIOGL::ResolveMSAAColorBuffer(int fb_id_target, int fb_id_sour
+@@ -899,6 +1417,7 @@ void GfxRenderingAPIOGL::ResolveMSAAColorBuffer(int fb_id_target, int fb_id_sour
      glBlitFramebuffer(0, 0, fb_src.width, fb_src.height, 0, 0, fb_dst.width, fb_dst.height, GL_COLOR_BUFFER_BIT,
                        GL_NEAREST);
      glBindFramebuffer(GL_FRAMEBUFFER, mCurrentFrameBuffer);
@@ -855,7 +1196,7 @@ index ad9b1dde..853fd6c1 100644
  
      if (mLastScissorEnabled != 1) {
          mLastScissorEnabled = 1;
-@@ -950,6 +1261,10 @@ void GfxRenderingAPIOGL::CopyFramebuffer(int fb_dst_id, int fb_src_id, int srcX0
+@@ -950,6 +1469,10 @@ void GfxRenderingAPIOGL::CopyFramebuffer(int fb_dst_id, int fb_src_id, int srcX0
          glDisable(GL_SCISSOR_TEST);
      }
  
@@ -866,7 +1207,7 @@ index ad9b1dde..853fd6c1 100644
      // For msaa enabled buffers we can't perform a scaled blit to a simple sample buffer
      // First do an unscaled blit to a msaa resolved buffer
      if (src.height != dst.height && src.width != dst.width && src.msaa_level > 1) {
-@@ -988,6 +1303,7 @@ void GfxRenderingAPIOGL::CopyFramebuffer(int fb_dst_id, int fb_src_id, int srcX0
+@@ -988,6 +1511,7 @@ void GfxRenderingAPIOGL::CopyFramebuffer(int fb_dst_id, int fb_src_id, int srcX0
      glBindFramebuffer(GL_FRAMEBUFFER, mFrameBuffers[mCurrentFrameBuffer].fbo);
  
      glReadBuffer(GL_BACK);
@@ -874,7 +1215,7 @@ index ad9b1dde..853fd6c1 100644
  
      if (mLastScissorEnabled != 1) {
          mLastScissorEnabled = 1;
-@@ -1024,6 +1340,13 @@ std::unordered_map<std::pair<float, float>, uint16_t, hash_pair_ff>
+@@ -1024,6 +1548,13 @@ std::unordered_map<std::pair<float, float>, uint16_t, hash_pair_ff>
  GfxRenderingAPIOGL::GetPixelDepth(int fb_id, const std::set<std::pair<float, float>>& coordinates) {
      std::unordered_map<std::pair<float, float>, uint16_t, hash_pair_ff> res;
  
@@ -888,7 +1229,7 @@ index ad9b1dde..853fd6c1 100644
      FramebufferOGL& fb = mFrameBuffers[fb_id];
  
      // When looking up one value and the framebuffer is single-sampled, we can read pixels directly
-@@ -1045,7 +1368,7 @@ GfxRenderingAPIOGL::GetPixelDepth(int fb_id, const std::set<std::pair<float, flo
+@@ -1045,7 +1576,7 @@ GfxRenderingAPIOGL::GetPixelDepth(int fb_id, const std::set<std::pair<float, flo
              glDeleteRenderbuffers(1, &mPixelDepthRb);
              glGenRenderbuffers(1, &mPixelDepthRb);
              glBindRenderbuffer(GL_RENDERBUFFER, mPixelDepthRb);
@@ -897,7 +1238,7 @@ index ad9b1dde..853fd6c1 100644
              glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, mPixelDepthRb);
              glBindRenderbuffer(GL_RENDERBUFFER, 0);
  
-@@ -1087,6 +1410,7 @@ GfxRenderingAPIOGL::GetPixelDepth(int fb_id, const std::set<std::pair<float, flo
+@@ -1087,6 +1618,7 @@ GfxRenderingAPIOGL::GetPixelDepth(int fb_id, const std::set<std::pair<float, flo
      glBindFramebuffer(GL_FRAMEBUFFER, mCurrentFrameBuffer);
  
      return res;
@@ -906,7 +1247,7 @@ index ad9b1dde..853fd6c1 100644
  
  void GfxRenderingAPIOGL::SetTextureFilter(FilteringMode mode) {
 diff --git a/src/fast/backends/gfx_sdl2.cpp b/src/fast/backends/gfx_sdl2.cpp
-index 15c5415f..153fea23 100644
+index 15c5415f..6071c4ac 100644
 --- a/src/fast/backends/gfx_sdl2.cpp
 +++ b/src/fast/backends/gfx_sdl2.cpp
 @@ -350,6 +350,10 @@ void GfxWindowBackendSDL2::Init(const char* gameName, const char* gfxApiName, bo
@@ -933,21 +1274,226 @@ index 15c5415f..153fea23 100644
          SDL_GL_SetSwapInterval(mVsyncEnabled ? 1 : 0);
  
          window_impl.Opengl = { mWnd, mCtx };
-@@ -746,7 +756,9 @@ void GfxWindowBackendSDL2::SwapBuffersBegin() {
+@@ -737,6 +747,14 @@ void GfxWindowBackendSDL2::SyncFramerateWithTime() const {
+     previous_time = t;
+ }
+ 
++#ifdef PANDORY
++} // namespace Fast
++extern "C" {
++void (*gPandoryBeforeSwap)(void);
++void (*gPandoryAfterSwap)(void);
++}
++namespace Fast {
++#endif
+ void GfxWindowBackendSDL2::SwapBuffersBegin() {
+     bool nextVsyncEnabled = Ship::Context::GetRawInstance()->GetConsoleVariables()->GetInteger(CVAR_VSYNC_ENABLED, 1);
+ 
+@@ -746,8 +764,18 @@ void GfxWindowBackendSDL2::SwapBuffersBegin() {
          SDL_RenderSetVSync(mRenderer, mVsyncEnabled ? 1 : 0);
      }
  
 +#ifndef PANDORY // the game keeps the pace there
      SyncFramerateWithTime();
-+#endif
      SDL_GL_SwapWindow(mWnd);
++#else
++    if (gPandoryBeforeSwap != nullptr) {
++        gPandoryBeforeSwap(); // waits for the display's refresh; the GPU is at work on the picture already
++    }
++    SDL_GL_SwapWindow(mWnd);
++    if (gPandoryAfterSwap != nullptr) {
++        gPandoryAfterSwap();
++    }
++#endif
  }
  
+ void GfxWindowBackendSDL2::SwapBuffersEnd() {
 diff --git a/src/fast/interpreter.cpp b/src/fast/interpreter.cpp
-index 04dff040..9e640afa 100644
+index 04dff040..e19c1e14 100644
 --- a/src/fast/interpreter.cpp
 +++ b/src/fast/interpreter.cpp
-@@ -1909,14 +1909,14 @@ void Interpreter::GfxSpTri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx
+@@ -122,7 +122,21 @@ Interpreter::~Interpreter() {
+     delete[] mBufVbo;
+ }
+ 
++#ifdef PANDORY
++// Every command asks for the interpreter: a plain pointer, without the two atomic counts of a weak_ptr's lock.
++static struct {
++    struct Ref {
++        Interpreter* p;
++        Interpreter* get() const { return p; }
++        Interpreter* operator->() const { return p; }
++        explicit operator bool() const { return p != nullptr; }
++    } ref;
++    Ref lock() const { return ref; }
++    void operator=(const std::shared_ptr<Interpreter>& i) { ref.p = i.get(); }
++} mInstance;
++#else
+ static std::weak_ptr<Interpreter> mInstance;
++#endif
+ // Set a cached pointer to the instance so we don't need to go through the window every time
+ void GfxSetInstance(std::shared_ptr<Interpreter> gfx) {
+     mInstance = gfx;
+@@ -1718,6 +1732,10 @@ void Interpreter::GfxSpVertex(size_t n_vertices, size_t dest_index, const F3DVtx
+         d->y = y;
+         d->z = z;
+         d->w = w;
++#ifdef PANDORY
++        d->px = x / w;
++        d->py = y / w;
++#endif
+ 
+         if (mRsp->geometry_mode & G_FOG) {
+             if (fabsf(w) < 0.001f) {
+@@ -1768,10 +1786,17 @@ void Interpreter::GfxSpTri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx
+     const uint32_t cull_back = get_attr(CULL_BACK);
+ 
+     if ((mRsp->geometry_mode & cull_both) != 0) {
++#ifdef PANDORY
++        float dx1 = v1->px - v2->px;
++        float dy1 = v1->py - v2->py;
++        float dx2 = v3->px - v2->px;
++        float dy2 = v3->py - v2->py;
++#else
+         float dx1 = v1->x / (v1->w) - v2->x / (v2->w);
+         float dy1 = v1->y / (v1->w) - v2->y / (v2->w);
+         float dx2 = v3->x / (v3->w) - v2->x / (v2->w);
+         float dy2 = v3->y / (v3->w) - v2->y / (v2->w);
++#endif
+         float cross = dx1 * dy2 - dy1 * dx2;
+ 
+         if ((v1->w < 0) ^ (v2->w < 0) ^ (v3->w < 0)) {
+@@ -1802,6 +1827,129 @@ void Interpreter::GfxSpTri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx
+         }
+     }
+ 
++#ifdef PANDORY
++    if (mTri.dirty || mTri.isRect != is_rect) {
++        PandoryPrepareTriangle(is_rect);
++    }
++    if (mTri.lod) {
++        PandoryColors(v1->w);
++    }
++    const PandoryTriangle& t = mTri;
++    float* out = mBufVbo + mBufVboLen;
++    for (int i = 0; i < 3; i++) {
++        const LoadedVertex* v = v_arr[i];
++        const float z = v->z, w = v->w;
++        out[0] = v->x;
++        out[1] = v->y * t.ySign;
++        out[2] = t.zFrom0 ? (z + w) / 2.0f : z;
++        out[3] = w;
++        out += 4;
++        for (int k = 0; k < t.numTextures; k++) {
++            const auto& x = t.tex[k];
++            out[0] = (v->u * x.scaleU - x.offU) * x.invW;
++            out[1] = (v->v * x.scaleV - x.offV) * x.invH;
++            out += 2;
++            if (x.hasClampS) {
++                *out++ = x.clampS;
++            }
++            if (x.hasClampT) {
++                *out++ = x.clampT;
++            }
++        }
++        uint32_t shade;
++        memcpy(&shade, &v->color, 4);
++        for (int k = 0; k < t.numColors; k++) {
++            const uint32_t c = (shade & t.colors[k].shade) | t.colors[k].fixed;
++            memcpy(out++, &c, 4);
++        }
++    }
++    mBufVboLen = out - mBufVbo;
++    if (++mBufVboNumTris == MAX_TRI_BUFFER) {
++        Flush();
++    }
++}
++
++// The colours of the triangle's vertices as bytes: the fog, the grayscale colour, then the combiner's inputs.
++void Interpreter::PandoryColors(float w) {
++    PandoryTriangle& t = mTri;
++    auto bytes = [](uint8_t r, uint8_t g, uint8_t b, uint8_t a) {
++        return (uint32_t)r | (uint32_t)g << 8 | (uint32_t)b << 16 | (uint32_t)a << 24;
++    };
++    auto pack = [&bytes](const RGBA& c) { return bytes(c.r, c.g, c.b, c.a); };
++    const uint32_t RGB = 0x00FFFFFF, A = 0xFF000000;
++    t.numColors = 0;
++    t.lod = false;
++    if (t.useFog) {
++        auto& c = t.colors[t.numColors++];
++        if (t.useBlendColor) { // toward blend_color, with the fog's alpha as the factor
++            c = { 0, (pack(mRdp->blend_color) & RGB) | (pack(mRdp->fog_color) & A) };
++        } else { // the vertex's alpha is the fog factor
++            c = { A, pack(mRdp->fog_color) & RGB };
++        }
++    }
++    if (t.useGrayscale) {
++        t.colors[t.numColors++] = { 0, pack(mRdp->grayscale_color) };
++    }
++    for (int j = 0; j < t.numInputs; j++) {
++        auto& c = t.colors[t.numColors++];
++        c = { 0, 0 };
++        for (int k = 0; k < 1 + (t.useAlpha ? 1 : 0); k++) {
++            const uint32_t part = k == 0 ? RGB : A;
++            uint32_t v = 0;
++            switch (t.comb->shader_input_mapping[k][j]) {
++                case G_CCMUX_PRIMITIVE:
++                    v = pack(mRdp->prim_color);
++                    break;
++                case G_CCMUX_SHADE:
++                    if (k == 1 && t.useFog && !t.useBlendColor) {
++                        v = A; // the vertex's alpha is the fog factor
++                    } else {
++                        c.shade |= part;
++                    }
++                    break;
++                case G_CCMUX_ENVIRONMENT:
++                    v = pack(mRdp->env_color);
++                    break;
++                case G_CCMUX_PRIMITIVE_ALPHA:
++                    v = mRdp->prim_color.a * 0x01010101u;
++                    break;
++                case G_CCMUX_ENV_ALPHA:
++                    v = mRdp->env_color.a * 0x01010101u;
++                    break;
++                case G_CCMUX_PRIM_LOD_FRAC:
++                case G_ACMUX_PRIM_LOD_FRAC:
++                    v = (uint8_t)mRdp->prim_lod_fraction * 0x01010101u;
++                    break;
++                case G_CCMUX_LOD_FRACTION:
++                    v = 0xFFFFFFFF;
++                    if (mRdp->other_mode_l & G_TL_LOD) {
++                        v = (uint8_t)(std::clamp((w - 3000.0f) / 3000.0f, 0.0f, 1.0f) * 255.0f) * 0x01010101u;
++                        t.lod = true;
++                    }
++                    break;
++                case G_CCMUX_KEY_CENTER:
++                    v = pack(mRdp->key_center);
++                    break;
++                case G_CCMUX_KEY_SCALE:
++                    v = pack(mRdp->key_scale);
++                    break;
++                case G_CCMUX_CONVERT_K4:
++                    v = (uint8_t)mRdp->convert_k[4] * 0x01010101u;
++                    break;
++                case G_CCMUX_CONVERT_K5:
++                    v = (uint8_t)mRdp->convert_k[5] * 0x01010101u;
++                    break;
++                default:
++                    break;
++            }
++            c.fixed |= v & part;
++        }
++    }
++}
++
++// The render state of the next triangles: draws what is waiting where it changes, then notes how their vertices are made.
++void Interpreter::PandoryPrepareTriangle(bool is_rect) {
++#endif
+     // depth_test is set when the fragment has a depth value to compare (either from vertex Z via
+     // RSP G_ZBUFFER, or from the prim-depth register via G_ZS_PRIM) and Z_CMP is requested.
+     bool zbuffer_enabled = (mRsp->geometry_mode & G_ZBUFFER) == G_ZBUFFER;
+@@ -1909,14 +2057,14 @@ void Interpreter::GfxSpTri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx
          cc_options |= SHADER_OPT(TEXEL1_BLEND);
      }
  
@@ -964,7 +1510,56 @@ index 04dff040..9e640afa 100644
      uint32_t effective_tile[2];
  
      for (int i = 0; i < 2; i++) {
-@@ -2114,6 +2114,12 @@ void Interpreter::GfxSpTri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx
+@@ -2067,6 +2215,48 @@ void Interpreter::GfxSpTri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx
+ 
+     struct GfxClipParameters clip_parameters = mRapi->GetClipParameters();
+ 
++#ifdef PANDORY
++    PandoryTriangle& t = mTri;
++    t.dirty = false;
++    t.isRect = is_rect;
++    t.zFrom0 = clip_parameters.z_is_from_0_to_1;
++    t.ySign = clip_parameters.invertY ? -1.0f : 1.0f;
++    t.numTextures = 0;
++    const bool half = (mRdp->other_mode_h & (3U << G_MDSFT_TEXTFILT)) != G_TF_POINT && !is_rect; // linear: half a texel more
++    for (int i = 0; i < 2; i++) {
++        if (!usedTextures[i]) {
++            continue;
++        }
++        auto& x = t.tex[t.numTextures++];
++        const auto& tile = mRdp->texture_tile[effective_tile[i]];
++        auto scale = [](int shift) {
++            return shift == 0 ? 1 / 32.0f : shift <= 10 ? 1 / 32.0f / (1 << shift) : 1 / 32.0f * (1 << (16 - shift));
++        };
++        x.invW = 1.0f / tex_width[i];
++        x.invH = 1.0f / tex_height[i];
++        if (comb->usedTextures[i]) {
++            x.scaleU = scale(tile.shifts);
++            x.scaleV = scale(tile.shiftt);
++            x.offU = tile.uls / 4.0f - (half ? 0.5f : 0.0f);
++            x.offV = tile.ult / 4.0f - (half ? 0.5f : 0.0f);
++        } else {
++            // In two-cycle mode the shader can ask for a texture the combiner does not use: its size was never set, and the
++            // division gave garbage or infinite coordinates.
++            x.scaleU = x.scaleV = x.offU = x.offV = 0;
++        }
++        x.hasClampS = tm & (1 << 2 * i);
++        x.hasClampT = tm & (1 << 2 * i + 1);
++        x.clampS = (tex_width2[i] - 0.5f) / tex_width[i];
++        x.clampT = (tex_height2[i] - 0.5f) / tex_height[i];
++    }
++    t.comb = comb;
++    t.useAlpha = use_alpha;
++    t.useFog = use_fog;
++    t.useBlendColor = use_blend_color;
++    t.useGrayscale = use_grayscale;
++    t.numInputs = numInputs;
++    PandoryColors(3000.0f);
++#else
+     for (int i = 0; i < 3; i++) {
+         float z = v_arr[i]->z, w = v_arr[i]->w;
+         if (clip_parameters.z_is_from_0_to_1) {
+@@ -2114,6 +2304,12 @@ void Interpreter::GfxSpTri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx
                  }
              }
  
@@ -977,7 +1572,98 @@ index 04dff040..9e640afa 100644
              mBufVbo[mBufVboLen++] = u / tex_width[t];
              mBufVbo[mBufVboLen++] = v / tex_height[t];
  
-@@ -5050,6 +5056,20 @@ void Interpreter::StartFrame() {
+@@ -2251,6 +2447,7 @@ void Interpreter::GfxSpTri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx
+         // if (++mBufVbo_num_tris == 1) {
+         Flush();
+     }
++#endif
+ }
+ 
+ void Interpreter::GfxSpGeometryMode(uint32_t clear, uint32_t set) {
+@@ -2852,8 +3049,14 @@ void Interpreter::GfxDrawRectangle(int32_t ulx, int32_t uly, int32_t lrx, int32_
+     mRdp->viewport_or_scissor_changed = true;
+     mRsp->geometry_mode = 0;
+ 
++#ifdef PANDORY
++    mTri.dirty = true; // one command can draw several
++#endif
+     GfxSpTri1(MAX_VERTICES + 0, MAX_VERTICES + 1, MAX_VERTICES + 3, true);
+     GfxSpTri1(MAX_VERTICES + 1, MAX_VERTICES + 2, MAX_VERTICES + 3, true);
++#ifdef PANDORY
++    mTri.dirty = true;
++#endif
+ 
+     mRsp->geometry_mode = geometry_mode_saved;
+     mRdp->viewport = viewport_saved;
+@@ -4827,8 +5030,67 @@ static void gfx_set_ucode_handler(UcodeHandlers ucode) {
+     }
+ }
+ 
++#ifdef PANDORY
++// Every command's handler in one table, and which commands leave the state that PandoryPrepareTriangle reads as it is
++// (vertices, triangles, matrices, calls and returns): any other command makes the next triangle look at it again.
++struct PandoryOp {
++    GfxOpcodeHandlerFunc run;
++    bool keeps, path;
++};
++static const PandoryOp* PandoryOps(size_t ucode) {
++    static PandoryOp ops[ucode_handlers.size()][256];
++    static bool done;
++    if (!done) {
++        done = true;
++        const char* e = getenv("SPAGHETTIKART_TRI_CACHE"); // 0, for tests: every command counts as one that changes it
++        const bool cache = e == nullptr || atoi(e) != 0;
++        static const GfxOpcodeHandlerFunc keep[] = {
++            gfx_vtx_handler_f3dex2, gfx_vtx_handler_f3dex, gfx_vtx_handler_f3d, gfx_vtx_hash_handler_custom,
++            gfx_tri1_handler_f3dex2, gfx_tri1_handler_f3dex, gfx_tri1_handler_f3d, gfx_tri2_handler_f3dex,
++            gfx_quad_handler_f3dex2, gfx_quad_handler_f3dex, gfx_mtx_handler_f3dex2, gfx_mtx_handler_f3d,
++            gfx_pop_mtx_handler_f3dex2, gfx_pop_mtx_handler_f3d, gfx_dl_handler_common, gfx_dl_otr_hash_handler_custom,
++            gfx_end_dl_handler_common, gfx_marker_handler_otr, gfx_noop_handler_f3dex2, gfx_stubbed_command_handler,
++        };
++        for (size_t u = 0; u < ucode_handlers.size(); u++) {
++            for (int i = 0; i < 256; i++) {
++                const int8_t o = (int8_t)i;
++                PandoryOp& op = ops[u][i];
++                op.run = otrHandlers.contains(o) ? otrHandlers.at(o).second
++                         : rdpHandlers.contains(o) ? rdpHandlers.at(o).second
++                         : ucode_handlers[u]->contains(o) ? ucode_handlers[u]->at(o).second
++                                                          : nullptr;
++                op.keeps = cache && std::find(std::begin(keep), std::end(keep), op.run) != std::end(keep);
++                op.path = otrHandlers.contains(o) &&
++                          (o == OTR_G_VTX_OTR_FILEPATH || o == OTR_G_SETTIMG_OTR_FILEPATH || o == OTR_G_DL_OTR_FILEPATH ||
++                           o == OTR_G_PUSHCD || o == OTR_G_MTX_OTR_FILEPATH);
++            }
++        }
++    }
++    return ops[ucode];
++}
++#endif
++
+ static void gfx_step() {
+     auto& cmd = g_exec_stack.currCmd();
++#ifdef PANDORY
++    {
++        const uint8_t code = (uint8_t)(cmd->words.w0 >> 24);
++        if ((int8_t)code != F3DEX2_G_LOAD_UCODE && ucode_handler_index < ucode_handlers.size()) {
++            const PandoryOp& op = PandoryOps(ucode_handler_index)[code];
++            if (op.run != nullptr && !(op.path && (uintptr_t)cmd->words.w1 < 0x10000)) {
++                PandoryTriangle& tri = mInstance.lock().get()->mTri;
++                tri.dirty |= !op.keeps;
++                const bool stay = op.run(&cmd);
++                tri.dirty |= !op.keeps;
++                if (!stay) {
++                    ++cmd;
++                }
++                return;
++            }
++        }
++        mInstance.lock().get()->mTri.dirty = true; // the rare rest below
++    }
++#endif
+     auto cmd0 = cmd;
+     int8_t opcode = (int8_t)(cmd->words.w0 >> 24);
+ 
+@@ -5050,6 +5312,20 @@ void Interpreter::StartFrame() {
          mRendersToFb = false;
      }
  
@@ -998,7 +1684,17 @@ index 04dff040..9e640afa 100644
      mFbActive = false;
  }
  
-@@ -5466,4 +5486,18 @@ extern "C" void gfx_register_fb_texture(const void* cpuAddr, int fbId) {
+@@ -5102,6 +5378,9 @@ void Interpreter::Run(Gfx* commands, const std::unordered_map<Mtx*, MtxF>& mtx_r
+     mGetPixelDepthCached.clear();
+ 
+     mCurMtxReplacements = &mtx_replacements;
++#ifdef PANDORY
++    mTri.dirty = true;
++#endif
+ 
+     mRapi->UpdateFramebufferParameters(0, mGfxCurrentWindowDimensions.width, mGfxCurrentWindowDimensions.height, 1,
+                                        false, true, true, !mRendersToFb);
+@@ -5466,4 +5745,18 @@ extern "C" void gfx_register_fb_texture(const void* cpuAddr, int fbId) {
  
  extern "C" void gfx_unregister_fb_texture(const void* cpuAddr) {
      Fast::mInstance.lock().get()->UnregisterFbTexture(cpuAddr);

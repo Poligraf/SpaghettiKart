@@ -166,6 +166,12 @@
     }
 
     #define TEX_SIZE(tex) vec2(texture_width[tex], texture_height[tex])
+    @if(gles2)
+        uniform vec2 texture_low[2]; // half a texel: 0.5 / size, once a draw and not for every pixel
+        #define TEX_LOW(tex) texture_low[tex]
+    @else
+        #define TEX_LOW(tex) (0.5 / TEX_SIZE(tex))
+    @end
 
     void main() {
         @for(i in 0..2)
@@ -179,11 +185,11 @@
                     vec2 vTexCoordAdj@{i} = vTexCoord@{i};
                 @else
                     @if(s && t)
-                        vec2 vTexCoordAdj@{i} = clamp(vTexCoord@{i}, 0.5 / texSize@{i}, vec2(vTexClampS@{i}, vTexClampT@{i}));
+                        vec2 vTexCoordAdj@{i} = clamp(vTexCoord@{i}, TEX_LOW(@{i}), vec2(vTexClampS@{i}, vTexClampT@{i}));
                     @elseif(s)
-                        vec2 vTexCoordAdj@{i} = vec2(clamp(vTexCoord@{i}.s, 0.5 / texSize@{i}.s, vTexClampS@{i}), vTexCoord@{i}.t);
+                        vec2 vTexCoordAdj@{i} = vec2(clamp(vTexCoord@{i}.s, TEX_LOW(@{i}).s, vTexClampS@{i}), vTexCoord@{i}.t);
                     @else
-                        vec2 vTexCoordAdj@{i} = vec2(vTexCoord@{i}.s, clamp(vTexCoord@{i}.t, 0.5 / texSize@{i}.t, vTexClampT@{i}));
+                        vec2 vTexCoordAdj@{i} = vec2(vTexCoord@{i}.s, clamp(vTexCoord@{i}.t, TEX_LOW(@{i}).t, vTexClampT@{i}));
                     @end
                 @end
 
@@ -225,7 +231,7 @@
 
         @for(c in 0..f_range)
             @if(c == 1)
-                @if(o_alpha)
+                @if(o_alpha && o_wrap2[1])
                     @if(o_c[c][1][2] == SHADER_COMBINED)
                         texel.a = WRAP(texel.a, -1.01, 1.01);
                     @else
@@ -233,10 +239,12 @@
                     @end
                 @end
 
-                @if(o_c[c][0][2] == SHADER_COMBINED)
-                    texel.rgb = WRAP(texel.rgb, -1.01, 1.01);
-                @else
-                    texel.rgb = WRAP(texel.rgb, -0.51, 1.51);
+                @if(o_wrap2[0])
+                    @if(o_c[c][0][2] == SHADER_COMBINED)
+                        texel.rgb = WRAP(texel.rgb, -1.01, 1.01);
+                    @else
+                        texel.rgb = WRAP(texel.rgb, -0.51, 1.51);
+                    @end
                 @end
             @end
 
@@ -254,8 +262,18 @@
             @end
         @end
 
-        texel = WRAP(texel, -0.51, 1.51);
-        texel = clamp(texel, 0.0, 1.0);
+        // Wrapped and clamped only where the combiner's formula can leave the range (o_wrap2, o_wrap, o_clamp01: the renderer
+        // works out the range of each formula; index 0 is the colour, 1 the alpha).
+        @if(!o_alpha)
+            @if(o_wrap[0]) texel = WRAP(texel, -0.51, 1.51);
+            @if(o_clamp01[0]) texel = clamp(texel, 0.0, 1.0);
+        @elseif(o_wrap[0] && o_wrap[1])
+            texel = clamp(WRAP(texel, -0.51, 1.51), 0.0, 1.0);
+        @else
+            @if(o_wrap[0]) texel.rgb = WRAP(texel.rgb, -0.51, 1.51);
+            @if(o_wrap[1]) texel.a = WRAP(texel.a, -0.51, 1.51);
+            @if(o_clamp01[0] || o_clamp01[1]) texel = clamp(texel, 0.0, 1.0);
+        @end
         // TODO discard if alpha is 0?
         @if(o_fog)
             @if(o_alpha)
@@ -287,7 +305,7 @@
         @end
 
         @if(o_alpha)
-            @if(o_alpha_threshold)
+            @if(o_alpha_threshold && !o_texture_edge)
                 if (texel.a < 8.0 / 256.0) discard;
             @end
             @if(o_invisible)
