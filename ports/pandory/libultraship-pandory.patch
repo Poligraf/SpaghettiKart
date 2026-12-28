@@ -38,7 +38,7 @@ index 02301f13..63ca6982 100644
      target_link_libraries(ImGui PUBLIC ${OPENGL_opengl_LIBRARY})
  endif()
 diff --git a/include/fast/backends/gfx_opengl.h b/include/fast/backends/gfx_opengl.h
-index af24c702..28ad872d 100644
+index af24c702..463770fb 100644
 --- a/include/fast/backends/gfx_opengl.h
 +++ b/include/fast/backends/gfx_opengl.h
 @@ -16,6 +16,10 @@
@@ -77,12 +77,15 @@ index af24c702..28ad872d 100644
  };
  
  struct TextureInfo {
-@@ -106,6 +121,12 @@ class GfxRenderingAPIOGL final : public GfxRenderingAPI {
+@@ -106,6 +121,15 @@ class GfxRenderingAPIOGL final : public GfxRenderingAPI {
      ImTextureID GetTextureById(int id) override;
  
    private:
 +#ifdef PANDORY
 +    void SetAttribs(ShaderProgram* prg);
++    ShaderProgram* MakeShader(uint64_t shaderId0, uint64_t shaderId1);
++    void WarmShader();
++    int mWarmed = 0; // of the list of known programs
 +    uint32_t mEnabledAttribs = 0; // one bit each
 +    bool mUseVbo = false;         // SPAGHETTIKART_VBO=1: a buffer filled for every draw, as before
 +    const float* mVertices = nullptr;
@@ -90,7 +93,7 @@ index af24c702..28ad872d 100644
      void SetUniforms(ShaderProgram* prg) const;
      std::string BuildFsShader(const CCFeatures& cc_features);
      void SetPerDrawUniforms();
-@@ -113,13 +134,13 @@ class GfxRenderingAPIOGL final : public GfxRenderingAPI {
+@@ -113,13 +137,13 @@ class GfxRenderingAPIOGL final : public GfxRenderingAPI {
      std::vector<TextureInfo> textures;
      GLuint mCurrentTextureIds[SHADER_MAX_TEXTURES] = {};
      GLuint mLastBoundTextures[SHADER_MAX_TEXTURES] = {};
@@ -106,7 +109,7 @@ index af24c702..28ad872d 100644
      ShaderProgram* mLastLoadedShader = nullptr;
  
      GLuint mOpenglVbo = 0;
-@@ -138,6 +159,19 @@ class GfxRenderingAPIOGL final : public GfxRenderingAPI {
+@@ -138,6 +162,19 @@ class GfxRenderingAPIOGL final : public GfxRenderingAPI {
      GLuint mPixelDepthRb = 0;
      GLuint mPixelDepthFb = 0;
      size_t mPixelDepthRbSize = 0;
@@ -218,7 +221,7 @@ index 5c1b7ea5..c73fe4c3 100644
    private:
      std::shared_ptr<ResourceInitData> mInitData;
 diff --git a/include/ship/resource/ResourceManager.h b/include/ship/resource/ResourceManager.h
-index de921d6d..ccdc1eaf 100644
+index de921d6d..f0b29e10 100644
 --- a/include/ship/resource/ResourceManager.h
 +++ b/include/ship/resource/ResourceManager.h
 @@ -1,5 +1,7 @@
@@ -249,7 +252,7 @@ index de921d6d..ccdc1eaf 100644
      /**
       * @brief Loads a resource synchronously by content-hash CRC.
       * @param crc       64-bit content hash identifying the resource.
-@@ -421,6 +436,24 @@ class ResourceManager {
+@@ -421,6 +436,25 @@ class ResourceManager {
      std::unordered_map<ResourceIdentifier, std::variant<ResourceLoadError, std::shared_ptr<IResource>>,
                         ResourceIdentifierHash>
          mResourceCache;
@@ -262,6 +265,7 @@ index de921d6d..ccdc1eaf 100644
 +    };
 +    FastSlot* FastSlotFor(const char* name);
 +    FastSlot* FastSlotFor(uint64_t crc);
++    static FastSlot* FastOlder(FastSlot* slot);
 +    bool FastUsable();
 +    std::vector<FastSlot> mFastNames, mFastCrcs;
 +    std::thread::id mFastThread;              // only this thread uses the tables
@@ -383,7 +387,7 @@ index 2b77a5f2..f35a2031 100644
      return true;
  }
 diff --git a/src/fast/backends/gfx_opengl.cpp b/src/fast/backends/gfx_opengl.cpp
-index ad9b1dde..64ed35ca 100644
+index ad9b1dde..08abdc77 100644
 --- a/src/fast/backends/gfx_opengl.cpp
 +++ b/src/fast/backends/gfx_opengl.cpp
 @@ -1,3 +1,4 @@
@@ -436,13 +440,24 @@ index ad9b1dde..64ed35ca 100644
  static void VertexArraySetAttribs(ShaderProgram* prg) {
      size_t numFloats = prg->numFloats;
      size_t pos = 0;
-@@ -55,7 +80,92 @@ static void VertexArraySetAttribs(ShaderProgram* prg) {
+@@ -55,7 +80,103 @@ static void VertexArraySetAttribs(ShaderProgram* prg) {
          pos += prg->attribSizes[i];
      }
  }
 +#endif
 +
 +#ifdef PANDORY
++} // namespace Fast
++extern "C" {
++// Shader programs known to be needed, made one a picture while gPandoryWarm is set (the menus): one takes the device up to
++// 30 ms, which is a visible stop when it happens in a race. The list is the game's (ports/pandory/pandory_shaders.inc).
++const unsigned long long (*gPandoryShaders)[2];
++int gPandoryShaderCount, gPandoryWarm;
++int gPandoryPrograms;       // made in a race or a menu when they were needed, and the time that took, for the profile line
++double gPandoryProgramMs;
++int gPandoryLogPrograms;    // each one's numbers in the log, to make the list from
++}
++namespace Fast {
 +// Only what changes is sent: the driver's own cost for every call is most of what a small draw costs.
 +void GfxRenderingAPIOGL::SetAttribs(ShaderProgram* prg) {
 +    const uint32_t wanted = (1u << prg->numAttribs) - 1; // the slots are given in order, see CreateAndLoadNewShader
@@ -529,7 +544,7 @@ index ad9b1dde..64ed35ca 100644
  void GfxRenderingAPIOGL::SetUniforms(ShaderProgram* prg) const {
      glUniform1i(prg->frameCountLocation, mFrameCount);
      glUniform1f(prg->noiseScaleLocation, mCurrentNoiseScale);
-@@ -97,6 +207,7 @@ void GfxRenderingAPIOGL::LoadShader(ShaderProgram* new_prg) {
+@@ -97,6 +218,7 @@ void GfxRenderingAPIOGL::LoadShader(ShaderProgram* new_prg) {
      }
      SetUniforms(new_prg);
  }
@@ -537,7 +552,7 @@ index ad9b1dde..64ed35ca 100644
  
  #define RAND_NOISE "((random(vec3(floor(gl_FragCoord.xy * noise_scale), float(frame_count))) + 1.0) / 2.0)"
  
-@@ -236,7 +347,57 @@ std::optional<std::string> opengl_include_fs(const std::string& path) {
+@@ -236,7 +358,57 @@ std::optional<std::string> opengl_include_fs(const std::string& path) {
      return *inc;
  }
  
@@ -595,7 +610,7 @@ index ad9b1dde..64ed35ca 100644
      prism::Processor processor;
      prism::ContextItems mContext = {
          { "VERTEX_SHADER", false },
-@@ -259,6 +420,9 @@ std::string GfxRenderingAPIOGL::BuildFsShader(const CCFeatures& cc_features) {
+@@ -259,6 +431,9 @@ std::string GfxRenderingAPIOGL::BuildFsShader(const CCFeatures& cc_features) {
          { "o_do_single", M_ARRAY(cc_features.do_single, bool, 2, 2) },
          { "o_do_multiply", M_ARRAY(cc_features.do_multiply, bool, 2, 2) },
          { "o_color_alpha_same", M_ARRAY(cc_features.color_alpha_same, bool, 2) },
@@ -605,7 +620,7 @@ index ad9b1dde..64ed35ca 100644
          { "FILTER_THREE_POINT", FILTER_THREE_POINT },
          { "FILTER_LINEAR", FILTER_LINEAR },
          { "FILTER_NONE", FILTER_NONE },
-@@ -284,13 +448,23 @@ std::string GfxRenderingAPIOGL::BuildFsShader(const CCFeatures& cc_features) {
+@@ -284,13 +459,23 @@ std::string GfxRenderingAPIOGL::BuildFsShader(const CCFeatures& cc_features) {
          { "GLSL_VERSION", "#version 410 core" },
          { "attr", "in" },
          { "opengles", false },
@@ -629,7 +644,7 @@ index ad9b1dde..64ed35ca 100644
          { "core_opengl", false },
          { "texture", "texture" },
          { "vOutColor", "vOutColor" },
-@@ -298,6 +472,7 @@ std::string GfxRenderingAPIOGL::BuildFsShader(const CCFeatures& cc_features) {
+@@ -298,6 +483,7 @@ std::string GfxRenderingAPIOGL::BuildFsShader(const CCFeatures& cc_features) {
          { "GLSL_VERSION", "#version 130" },
          { "attr", "varying" },
          { "opengles", false },
@@ -637,7 +652,7 @@ index ad9b1dde..64ed35ca 100644
          { "core_opengl", false },
          { "texture", "texture2D" },
          { "vOutColor", "gl_FragColor" },
-@@ -350,22 +525,32 @@ static std::string BuildVsShader(const CCFeatures& cc_features) {
+@@ -350,22 +536,32 @@ static std::string BuildVsShader(const CCFeatures& cc_features) {
                                       { "o_grayscale", cc_features.opt_grayscale },
                                       { "o_alpha", cc_features.opt_alpha },
                                       { "o_inputs", cc_features.numInputs },
@@ -673,17 +688,54 @@ index ad9b1dde..64ed35ca 100644
  #endif
      };
      processor.populate(mContext);
-@@ -401,6 +586,9 @@ static std::string BuildVsShader(const CCFeatures& cc_features) {
+@@ -401,9 +597,46 @@ static std::string BuildVsShader(const CCFeatures& cc_features) {
  
  void GfxRenderingAPIOGL::ClearShaderCache() {
      mShaderProgramPool.clear();
 +#ifdef PANDORY
++    mWarmed = 0;
 +    mCurrentShaderProgram = mLastLoadedShader = nullptr; // they were in the pool
 +#endif
++}
++
++#ifdef PANDORY
++void GfxRenderingAPIOGL::WarmShader() {
++    while (mWarmed < gPandoryShaderCount) {
++        const unsigned long long* id = gPandoryShaders[mWarmed++];
++        if (LookupShader(id[0], id[1]) == nullptr) {
++            ShaderProgram* before = mLastLoadedShader;
++            MakeShader(id[0], id[1]);
++            if (before != nullptr) {
++                LoadShader(before); // the interpreter goes on with the one it knows
++            }
++            return;
++        }
++    }
  }
  
  ShaderProgram* GfxRenderingAPIOGL::CreateAndLoadNewShader(uint64_t shader_id0, uint64_t shader_id1) {
-@@ -419,10 +607,10 @@ ShaderProgram* GfxRenderingAPIOGL::CreateAndLoadNewShader(uint64_t shader_id0, u
++    timespec a, b;
++    clock_gettime(CLOCK_MONOTONIC, &a);
++    ShaderProgram* prg = MakeShader(shader_id0, shader_id1);
++    clock_gettime(CLOCK_MONOTONIC, &b);
++    const double ms = (b.tv_sec - a.tv_sec) * 1e3 + (b.tv_nsec - a.tv_nsec) / 1e6;
++    gPandoryPrograms++;
++    gPandoryProgramMs += ms;
++    if (gPandoryLogPrograms) {
++        fprintf(stderr, "program: { 0x%llxull, 0x%llxull }, %.1f ms\n", (unsigned long long)shader_id0,
++                (unsigned long long)shader_id1, ms);
++    }
++    return prg;
++}
++
++ShaderProgram* GfxRenderingAPIOGL::MakeShader(uint64_t shader_id0, uint64_t shader_id1) {
++#else
++ShaderProgram* GfxRenderingAPIOGL::CreateAndLoadNewShader(uint64_t shader_id0, uint64_t shader_id1) {
++#endif
+     CCFeatures cc_features;
+     gfx_cc_get_features(shader_id0, shader_id1, &cc_features);
+     const auto fs_buf = BuildFsShader(cc_features);
+@@ -419,10 +652,10 @@ ShaderProgram* GfxRenderingAPIOGL::CreateAndLoadNewShader(uint64_t shader_id0, u
      if (!success) {
          GLint max_length = 0;
          glGetShaderiv(vertex_shader, GL_INFO_LOG_LENGTH, &max_length);
@@ -698,7 +750,7 @@ index ad9b1dde..64ed35ca 100644
          abort();
      }
  
-@@ -433,17 +621,53 @@ ShaderProgram* GfxRenderingAPIOGL::CreateAndLoadNewShader(uint64_t shader_id0, u
+@@ -433,17 +666,53 @@ ShaderProgram* GfxRenderingAPIOGL::CreateAndLoadNewShader(uint64_t shader_id0, u
      if (!success) {
          GLint max_length = 0;
          glGetShaderiv(fragment_shader, GL_INFO_LOG_LENGTH, &max_length);
@@ -755,7 +807,7 @@ index ad9b1dde..64ed35ca 100644
  
      size_t cnt = 0;
  
-@@ -501,6 +725,15 @@ ShaderProgram* GfxRenderingAPIOGL::CreateAndLoadNewShader(uint64_t shader_id0, u
+@@ -501,6 +770,15 @@ ShaderProgram* GfxRenderingAPIOGL::CreateAndLoadNewShader(uint64_t shader_id0, u
      prg->usedTextures[5] = cc_features.used_blend[1];
      prg->numFloats = numFloats;
      prg->numAttribs = cnt;
@@ -771,7 +823,7 @@ index ad9b1dde..64ed35ca 100644
  
      prg->frameCountLocation = glGetUniformLocation(shader_program, "frame_count");
      prg->noiseScaleLocation = glGetUniformLocation(shader_program, "noise_scale");
-@@ -574,16 +807,39 @@ void GfxRenderingAPIOGL::SelectTexture(int tile, GLuint texture_id) {
+@@ -574,16 +852,39 @@ void GfxRenderingAPIOGL::SelectTexture(int tile, GLuint texture_id) {
      mCurrentTile = tile;
  }
  
@@ -813,7 +865,7 @@ index ad9b1dde..64ed35ca 100644
  #define GL_MIRROR_CLAMP_TO_EDGE 0x8743
  #endif
  
-@@ -700,11 +956,30 @@ void GfxRenderingAPIOGL::DrawTriangles(float buf_vbo[], size_t buf_vbo_len, size
+@@ -700,11 +1001,30 @@ void GfxRenderingAPIOGL::DrawTriangles(float buf_vbo[], size_t buf_vbo_len, size
          }
      }
  
@@ -844,7 +896,7 @@ index ad9b1dde..64ed35ca 100644
  }
  
  void GfxRenderingAPIOGL::Init() {
-@@ -712,10 +987,18 @@ void GfxRenderingAPIOGL::Init() {
+@@ -712,10 +1032,18 @@ void GfxRenderingAPIOGL::Init() {
      glewInit();
  #endif
  
@@ -864,7 +916,7 @@ index ad9b1dde..64ed35ca 100644
      glGenVertexArrays(1, &mOpenglVao);
      glBindVertexArray(mOpenglVao);
  #endif
-@@ -728,6 +1011,27 @@ void GfxRenderingAPIOGL::Init() {
+@@ -728,6 +1056,27 @@ void GfxRenderingAPIOGL::Init() {
  
      mFrameBuffers.resize(1); // for the default screen buffer
  
@@ -892,7 +944,7 @@ index ad9b1dde..64ed35ca 100644
      glGenRenderbuffers(1, &mPixelDepthRb);
      glBindRenderbuffer(GL_RENDERBUFFER, mPixelDepthRb);
      glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8, 1, 1);
-@@ -741,6 +1045,7 @@ void GfxRenderingAPIOGL::Init() {
+@@ -741,6 +1090,7 @@ void GfxRenderingAPIOGL::Init() {
      mPixelDepthRbSize = 1;
  
      glGetIntegerv(GL_MAX_SAMPLES, &mMaxMsaaLevel);
@@ -900,7 +952,16 @@ index ad9b1dde..64ed35ca 100644
  }
  
  void GfxRenderingAPIOGL::OnResize() {
-@@ -752,6 +1057,13 @@ void GfxRenderingAPIOGL::StartFrame() {
+@@ -748,10 +1098,22 @@ void GfxRenderingAPIOGL::OnResize() {
+ 
+ void GfxRenderingAPIOGL::StartFrame() {
+     mFrameCount++;
++#ifdef PANDORY
++    if (gPandoryWarm) {
++        WarmShader();
++    }
++#endif
+ }
  
  void GfxRenderingAPIOGL::EndFrame() {
      glFlush();
@@ -914,7 +975,7 @@ index ad9b1dde..64ed35ca 100644
  }
  
  void GfxRenderingAPIOGL::FinishRender() {
-@@ -761,9 +1073,14 @@ int GfxRenderingAPIOGL::CreateFramebuffer() {
+@@ -761,9 +1123,14 @@ int GfxRenderingAPIOGL::CreateFramebuffer() {
      GLuint clrbuf;
      glGenTextures(1, &clrbuf);
      glBindTexture(GL_TEXTURE_2D, clrbuf);
@@ -930,7 +991,7 @@ index ad9b1dde..64ed35ca 100644
      glBindTexture(GL_TEXTURE_2D, 0);
  
      GLuint clrbufMsaa;
-@@ -772,7 +1089,7 @@ int GfxRenderingAPIOGL::CreateFramebuffer() {
+@@ -772,7 +1139,7 @@ int GfxRenderingAPIOGL::CreateFramebuffer() {
      GLuint rbo;
      glGenRenderbuffers(1, &rbo);
      glBindRenderbuffer(GL_RENDERBUFFER, rbo);
@@ -939,7 +1000,7 @@ index ad9b1dde..64ed35ca 100644
      glBindRenderbuffer(GL_RENDERBUFFER, 0);
  
      GLuint fbo;
-@@ -804,14 +1121,23 @@ void GfxRenderingAPIOGL::UpdateFramebufferParameters(int fb_id, uint32_t width,
+@@ -804,14 +1171,23 @@ void GfxRenderingAPIOGL::UpdateFramebufferParameters(int fb_id, uint32_t width,
          if (fb.width != width || fb.height != height || fb.msaa_level != msaa_level) {
              if (msaa_level <= 1) {
                  glBindTexture(GL_TEXTURE_2D, fb.clrbuf);
@@ -964,7 +1025,7 @@ index ad9b1dde..64ed35ca 100644
              }
          }
  
-@@ -819,18 +1145,37 @@ void GfxRenderingAPIOGL::UpdateFramebufferParameters(int fb_id, uint32_t width,
+@@ -819,18 +1195,37 @@ void GfxRenderingAPIOGL::UpdateFramebufferParameters(int fb_id, uint32_t width,
              (fb.width != width || fb.height != height || fb.msaa_level != msaa_level || !fb.has_depth_buffer)) {
              glBindRenderbuffer(GL_RENDERBUFFER, fb.rbo);
              if (msaa_level <= 1) {
@@ -1005,7 +1066,7 @@ index ad9b1dde..64ed35ca 100644
      }
  
      fb.width = width;
-@@ -884,9 +1229,182 @@ void GfxRenderingAPIOGL::ClearDepthRegion(int x, int y, int w, int h) {
+@@ -884,9 +1279,182 @@ void GfxRenderingAPIOGL::ClearDepthRegion(int x, int y, int w, int h) {
      }
  }
  
@@ -1188,7 +1249,7 @@ index ad9b1dde..64ed35ca 100644
      glBindFramebuffer(GL_DRAW_FRAMEBUFFER, fb_dst.fbo);
      glBindFramebuffer(GL_READ_FRAMEBUFFER, fb_src.fbo);
  
-@@ -899,6 +1417,7 @@ void GfxRenderingAPIOGL::ResolveMSAAColorBuffer(int fb_id_target, int fb_id_sour
+@@ -899,6 +1467,7 @@ void GfxRenderingAPIOGL::ResolveMSAAColorBuffer(int fb_id_target, int fb_id_sour
      glBlitFramebuffer(0, 0, fb_src.width, fb_src.height, 0, 0, fb_dst.width, fb_dst.height, GL_COLOR_BUFFER_BIT,
                        GL_NEAREST);
      glBindFramebuffer(GL_FRAMEBUFFER, mCurrentFrameBuffer);
@@ -1196,7 +1257,7 @@ index ad9b1dde..64ed35ca 100644
  
      if (mLastScissorEnabled != 1) {
          mLastScissorEnabled = 1;
-@@ -950,6 +1469,10 @@ void GfxRenderingAPIOGL::CopyFramebuffer(int fb_dst_id, int fb_src_id, int srcX0
+@@ -950,6 +1519,10 @@ void GfxRenderingAPIOGL::CopyFramebuffer(int fb_dst_id, int fb_src_id, int srcX0
          glDisable(GL_SCISSOR_TEST);
      }
  
@@ -1207,7 +1268,7 @@ index ad9b1dde..64ed35ca 100644
      // For msaa enabled buffers we can't perform a scaled blit to a simple sample buffer
      // First do an unscaled blit to a msaa resolved buffer
      if (src.height != dst.height && src.width != dst.width && src.msaa_level > 1) {
-@@ -988,6 +1511,7 @@ void GfxRenderingAPIOGL::CopyFramebuffer(int fb_dst_id, int fb_src_id, int srcX0
+@@ -988,6 +1561,7 @@ void GfxRenderingAPIOGL::CopyFramebuffer(int fb_dst_id, int fb_src_id, int srcX0
      glBindFramebuffer(GL_FRAMEBUFFER, mFrameBuffers[mCurrentFrameBuffer].fbo);
  
      glReadBuffer(GL_BACK);
@@ -1215,7 +1276,7 @@ index ad9b1dde..64ed35ca 100644
  
      if (mLastScissorEnabled != 1) {
          mLastScissorEnabled = 1;
-@@ -1024,6 +1548,13 @@ std::unordered_map<std::pair<float, float>, uint16_t, hash_pair_ff>
+@@ -1024,6 +1598,13 @@ std::unordered_map<std::pair<float, float>, uint16_t, hash_pair_ff>
  GfxRenderingAPIOGL::GetPixelDepth(int fb_id, const std::set<std::pair<float, float>>& coordinates) {
      std::unordered_map<std::pair<float, float>, uint16_t, hash_pair_ff> res;
  
@@ -1229,7 +1290,7 @@ index ad9b1dde..64ed35ca 100644
      FramebufferOGL& fb = mFrameBuffers[fb_id];
  
      // When looking up one value and the framebuffer is single-sampled, we can read pixels directly
-@@ -1045,7 +1576,7 @@ GfxRenderingAPIOGL::GetPixelDepth(int fb_id, const std::set<std::pair<float, flo
+@@ -1045,7 +1626,7 @@ GfxRenderingAPIOGL::GetPixelDepth(int fb_id, const std::set<std::pair<float, flo
              glDeleteRenderbuffers(1, &mPixelDepthRb);
              glGenRenderbuffers(1, &mPixelDepthRb);
              glBindRenderbuffer(GL_RENDERBUFFER, mPixelDepthRb);
@@ -1238,7 +1299,7 @@ index ad9b1dde..64ed35ca 100644
              glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, mPixelDepthRb);
              glBindRenderbuffer(GL_RENDERBUFFER, 0);
  
-@@ -1087,6 +1618,7 @@ GfxRenderingAPIOGL::GetPixelDepth(int fb_id, const std::set<std::pair<float, flo
+@@ -1087,6 +1668,7 @@ GfxRenderingAPIOGL::GetPixelDepth(int fb_id, const std::set<std::pair<float, flo
      glBindFramebuffer(GL_FRAMEBUFFER, mCurrentFrameBuffer);
  
      return res;
@@ -1999,10 +2060,15 @@ index 7f0397e2..3105a5fa 100644
  }
  } // namespace Ship
 diff --git a/src/ship/resource/ResourceManager.cpp b/src/ship/resource/ResourceManager.cpp
-index 45e72f6f..1940e263 100644
+index 45e72f6f..b738c2bf 100644
 --- a/src/ship/resource/ResourceManager.cpp
 +++ b/src/ship/resource/ResourceManager.cpp
-@@ -10,6 +10,9 @@
+@@ -1,3 +1,4 @@
++#include <chrono>
+ #include "ship/resource/ResourceManager.h"
+ #include <spdlog/spdlog.h>
+ #include "ship/resource/File.h"
+@@ -10,6 +11,9 @@
  #include "ship/Context.h"
  
  namespace Ship {
@@ -2012,7 +2078,7 @@ index 45e72f6f..1940e263 100644
  
  ResourceFilter::ResourceFilter(const std::list<std::string>& includeMasks, const std::list<std::string>& excludeMasks,
                                 const uintptr_t owner, const std::shared_ptr<Archive> parent)
-@@ -52,6 +55,9 @@ ResourceManager::ResourceManager() {
+@@ -52,6 +56,9 @@ ResourceManager::ResourceManager() {
  
  void ResourceManager::Init(const std::vector<std::string>& archivePaths,
                             const std::unordered_set<uint32_t>& validHashes, int32_t reservedThreadCount) {
@@ -2022,7 +2088,7 @@ index 45e72f6f..1940e263 100644
      mResourceLoader = std::make_shared<ResourceLoader>();
      mArchiveManager = std::make_shared<ArchiveManager>();
      GetArchiveManager()->Init(archivePaths, validHashes);
-@@ -176,6 +182,13 @@ std::shared_ptr<IResource> ResourceManager::LoadResourceProcess(const ResourceId
+@@ -176,6 +183,13 @@ std::shared_ptr<IResource> ResourceManager::LoadResourceProcess(const ResourceId
          // Set the cache to the loaded resource
          if (resource != nullptr) {
              mResourceCache[identifier] = resource;
@@ -2036,12 +2102,12 @@ index 45e72f6f..1940e263 100644
          } else {
              mResourceCache[identifier] = ResourceLoadError::NotFound;
          }
-@@ -250,6 +263,118 @@ std::shared_ptr<IResource> ResourceManager::LoadResource(uint64_t crc, bool load
+@@ -250,6 +264,142 @@ std::shared_ptr<IResource> ResourceManager::LoadResource(uint64_t crc, bool load
      return LoadResource(*hashStr, loadExact, initData);
  }
  
 +#ifdef PANDORY
-+static constexpr size_t FAST_SLOTS = 4096; // a power of two
++static constexpr size_t FAST_SLOTS = 4096; // 12 bits of the hash
 +
 +bool ResourceManager::FastUsable() {
 +    if (mFastThread != std::this_thread::get_id()) {
@@ -2056,22 +2122,45 @@ index 45e72f6f..1940e263 100644
 +    return true;
 +}
 +
++// Two places for every hash: with one, two names used in every picture could push each other out for good.
 +ResourceManager::FastSlot* ResourceManager::FastSlotFor(const char* name) {
-+    uintptr_t p = (uintptr_t)name;
-+    return &mFastNames[(p ^ (p >> 12)) & (FAST_SLOTS - 1)];
++    FastSlot* slot = &mFastNames[(uint32_t)((uintptr_t)name * 2654435761u) >> 20 & ~1u];
++    return slot[0].Name == name ? slot : slot[1].Name == name ? slot + 1 : FastOlder(slot);
 +}
 +
 +ResourceManager::FastSlot* ResourceManager::FastSlotFor(uint64_t crc) {
-+    return &mFastCrcs[(size_t)(crc ^ (crc >> 32)) & (FAST_SLOTS - 1)];
++    FastSlot* slot = &mFastCrcs[((uint32_t)(crc ^ (crc >> 32)) * 2654435761u) >> 20 & ~1u];
++    return slot[0].Crc == crc ? slot : slot[1].Crc == crc ? slot + 1 : FastOlder(slot);
++}
++
++ResourceManager::FastSlot* ResourceManager::FastOlder(FastSlot* slot) {
++    if (slot[0].Resource == nullptr || slot[1].Resource == nullptr) {
++        return slot[0].Resource == nullptr ? slot : slot + 1;
++    }
++    return slot[0].Resource->mLastUsedFrame <= slot[1].Resource->mLastUsedFrame ? slot : slot + 1;
 +}
 +
 +// The address picks the slot, the text decides: a buffer may be reused for another name.
++} // namespace Ship
++extern "C" {
++int gPandoryLoads; // resources read when they were needed, and the time that took, for the profile line
++double gPandoryLoadMs;
++}
++namespace Ship {
++struct PandoryLoadTimer {
++    std::chrono::steady_clock::time_point begin = std::chrono::steady_clock::now();
++    ~PandoryLoadTimer() {
++        gPandoryLoads++;
++        gPandoryLoadMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - begin).count();
++    }
++};
 +IResource* ResourceManager::FastFind(const char* name) {
 +    if (name == nullptr || !FastUsable()) {
 +        return nullptr;
 +    }
 +    FastSlot* slot = FastSlotFor(name);
 +    if (slot->Name != name || slot->Resource == nullptr || slot->Resource->IsDirty() || slot->Path != name) {
++        PandoryLoadTimer timer;
 +        auto resource = LoadResource(std::string(name));
 +        if (resource == nullptr || !FastUsable()) {
 +            return nullptr;
@@ -2095,6 +2184,7 @@ index 45e72f6f..1940e263 100644
 +        if (path == nullptr || path->empty()) {
 +            return nullptr;
 +        }
++        PandoryLoadTimer timer;
 +        auto resource = LoadResource(*path);
 +        if (resource == nullptr || !FastUsable()) {
 +            return nullptr;
@@ -2155,7 +2245,7 @@ index 45e72f6f..1940e263 100644
  std::variant<ResourceManager::ResourceLoadError, std::shared_ptr<IResource>>
  ResourceManager::CheckCache(const ResourceIdentifier& identifier, bool loadExact) {
      if (!loadExact && mAltAssetsEnabled && !identifier.Path.starts_with(IResource::gAltAssetPrefix)) {
-@@ -412,6 +537,9 @@ size_t ResourceManager::UnloadResource(const ResourceIdentifier& identifier) {
+@@ -412,6 +562,9 @@ size_t ResourceManager::UnloadResource(const ResourceIdentifier& identifier) {
      if (mResourceCache.contains(identifier)) {
          const std::lock_guard<std::mutex> lock(mMutex);
          mResourceCache.erase(identifier);
@@ -2165,7 +2255,7 @@ index 45e72f6f..1940e263 100644
      }
  
      return ret;
-@@ -424,6 +552,9 @@ size_t ResourceManager::UnloadResource(const std::string& filePath) {
+@@ -424,6 +577,9 @@ size_t ResourceManager::UnloadResource(const std::string& filePath) {
  void ResourceManager::CacheExternalResource(const std::string& filePath, std::shared_ptr<IResource> resource) {
      const std::lock_guard<std::mutex> lock(mMutex);
      mResourceCache[{ filePath, mDefaultCacheOwner, mDefaultCacheArchive }] = resource;
@@ -2175,7 +2265,7 @@ index 45e72f6f..1940e263 100644
  }
  
  bool ResourceManager::WriteResource(const ResourceIdentifier& identifier, const std::vector<uint8_t>& data,
-@@ -460,6 +591,9 @@ bool ResourceManager::IsAltAssetsEnabled() {
+@@ -460,6 +616,9 @@ bool ResourceManager::IsAltAssetsEnabled() {
  
  void ResourceManager::SetAltAssetsEnabled(bool isEnabled) {
      mAltAssetsEnabled = isEnabled;
@@ -2185,7 +2275,7 @@ index 45e72f6f..1940e263 100644
  }
  
  size_t ResourceManager::GetResourceSize(std::shared_ptr<IResource> resource) {
-@@ -511,12 +645,22 @@ void* ResourceManager::GetResourceRawPointer(std::shared_ptr<IResource> resource
+@@ -511,12 +670,22 @@ void* ResourceManager::GetResourceRawPointer(std::shared_ptr<IResource> resource
  }
  
  void* ResourceManager::GetResourceRawPointer(const char* name) {

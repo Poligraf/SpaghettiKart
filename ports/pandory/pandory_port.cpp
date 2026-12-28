@@ -18,6 +18,9 @@ extern int gPandorySkipPicture;    // libultraship, Fast3dWindow.cpp
 extern size_t PandoryTrimSprites(size_t maxBytes); // libultraship, interpreter.cpp
 extern int gPandoryDraws, gPandoryTris; // libultraship, gfx_opengl.cpp
 extern int gPandoryTimeGl;
+extern const unsigned long long (*gPandoryShaders)[2];
+extern int gPandoryShaderCount, gPandoryWarm, gPandoryPrograms, gPandoryLogPrograms, gPandoryLoads;
+extern double gPandoryProgramMs, gPandoryLoadMs;
 extern long long gPandoryGlNs, gPandoryTexNs;
 extern double gPandoryRunMs, gPandoryGuiMs, gPandorySwapMs;
 extern int32_t gGamestate;
@@ -26,6 +29,11 @@ extern uintptr_t gNextFreeMemoryAddress;
 extern uintptr_t gPandoryPoolStart;
 int gPandoryScreens;               // src/main.c: read the picture back for the trackside screens
 }
+
+// The shader programs of the menus and of all tracks, from "program:" lines of the log (tests/shader_list.py).
+static const unsigned long long sShaders[][2] = {
+#include "pandory_shaders.inc"
+};
 
 static double now_ms() {
     timespec t;
@@ -65,6 +73,8 @@ static void window_reset(double t) {
     sFrames = sSkipped = sTimed = 0;
     gPandoryGlNs = gPandoryTexNs = 0;
     gPandoryDraws = gPandoryTris = 0;
+    gPandoryPrograms = gPandoryLoads = 0;
+    gPandoryProgramMs = gPandoryLoadMs = 0;
     sWindowStart = t;
 }
 
@@ -79,6 +89,12 @@ static void init_once() {
     if (sSkipMost > 4) sSkipMost = 4;
     sProfile = env_int("SPAGHETTIKART_PROFILE", 0);
     sPace = env_int("SPAGHETTIKART_PACE", 1);
+    gPandoryLogPrograms = sProfile;
+    if (env_int("SPAGHETTIKART_WARM", 1)) {
+        gPandoryShaders = sShaders;
+        gPandoryShaderCount = (int)(sizeof(sShaders) / sizeof(sShaders[0]));
+    }
+    fprintf(stderr, "shader programs made ahead in the menus: %d\n", gPandoryShaderCount);
     sSpriteMax = (size_t)env_int("SPAGHETTIKART_SPRITES_MB", 12) << 20;
     fprintf(stderr, "kart sprites: at most %d MB kept\n", (int)(sSpriteMax >> 20));
     double period = 0;
@@ -156,6 +172,7 @@ static void after_swap(void) {
 
 void pandory_frame_begin(void) {
     init_once();
+    gPandoryWarm = gGamestate != 4; // not in a race
     sSwapped = false;
     sWaitBefore = sWait;
     sBegin = sMark = now_ms();
@@ -240,10 +257,10 @@ void pandory_frame_end(double audioWaitMs) {
             double n = sFrames, d = drawn ? drawn : 1, sec = (t - sWindowStart) / 1000;
             fprintf(stderr,
                     "profile: %.1f steps/s (30 = full speed), %.1f pictures/s | a frame: logic %.1f lists %.1f | a drawn picture: draw %.1f (GL driver %.1f, textures %.1f) "
-                    "gui %.1f present %.1f, %d draws %d triangles | sound %.1f (own thread) waited %.1f | idle %.1f worst %.0f ms | %d of %d pictures skipped, %d not after two refreshes | "
+                    "gui %.1f present %.1f, %d draws %d triangles | sound %.1f (own thread) waited %.1f | idle %.1f worst %.0f ms | %d of %d pictures skipped, %d not after two refreshes | made %d programs (%.0f ms), %d slow lookups (%.0f ms) | "
                     "state %d | rss %d MB, sprites %.1f MB, pool %d KB\n",
                     n / sec, drawn / sec, sLogic / n, sLists / n, sDraw / d, sTimed ? gPandoryGlNs / 1e6 / sTimed : 0.0, sTimed ? gPandoryTexNs / 1e6 / sTimed : 0.0, sGui / d, sSwap / d, (int)(gPandoryDraws / d), (int)(gPandoryTris / d), sAudioCpu.load() / n, sAudioWait / n,
-                    sWait / n, sBusyWorst, sSkipped, sFrames, sUneven, (int)gGamestate, rss_kb() / 1024, sSpriteBytes / 1048576.0,
+                    sWait / n, sBusyWorst, sSkipped, sFrames, sUneven, gPandoryPrograms, gPandoryProgramMs, gPandoryLoads, gPandoryLoadMs, (int)gGamestate, rss_kb() / 1024, sSpriteBytes / 1048576.0,
                     (int)((gNextFreeMemoryAddress - gPandoryPoolStart) / 1024));
         }
         window_reset(t);
