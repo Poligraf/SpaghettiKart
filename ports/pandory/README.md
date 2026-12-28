@@ -30,6 +30,6 @@ The released binary is a profile-guided build: `sh tests/shim.sh && sh pgo.sh ge
 
 - `tests/pictures_test.py`: two PC builds play the same races side by side, every picture is compared. Run it after any change to the renderer; with `ENVB=SPAGHETTIKART_TRI_CACHE=0 FROM=1`
   it also proves the list of commands that keep the triangle state (a command wrongly in that list fails it).
-- `tests/tracks_test.py` (every track, one or two players, PC or qemu), `tests/buttons_test.py` (every cabinet button in the real game, PC build), `tests/mixer_test.sh` (sound mixer, NEON
+- `tests/tracks_test.py` (every track, one or two players, PC or qemu), `tests/stop_test.py` (asked to stop at any moment, the game ends by itself), `tests/buttons_test.py` (every cabinet button in the real game, PC build), `tests/mixer_test.sh` (sound mixer, NEON
   against SSE2), `tests/vblank_preload.c` (a display of 59.52 Hz for the PC), `tests/shim.sh` (scripted keys, screenshots, fake GL for qemu).
 - `sh build.sh host-asan` and `host-tsan`: the PC build with checks for memory errors and for data races.

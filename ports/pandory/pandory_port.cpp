@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <csignal>
 #include <time.h>
 #include <unistd.h>
 #include <libultraship/bridge.h>
@@ -18,6 +19,7 @@ extern int gPandorySkipPicture;    // libultraship, Fast3dWindow.cpp
 extern size_t PandoryTrimSprites(size_t maxBytes); // libultraship, interpreter.cpp
 extern int gPandoryDraws, gPandoryTris; // libultraship, gfx_opengl.cpp
 extern int gPandoryTimeGl;
+extern volatile sig_atomic_t gPandoryStop;
 extern const unsigned long long (*gPandoryShaders)[2];
 extern int gPandoryShaderCount, gPandoryWarm, gPandoryPrograms, gPandoryLogPrograms, gPandoryLoads;
 extern double gPandoryProgramMs, gPandoryLoadMs;
@@ -287,6 +289,9 @@ void pandory_defaults(void) {
 }
 
 int pandory_quit_held(void) {
+    if (gPandoryStop) { // SIGTERM, SIGINT
+        return 1;
+    }
     const Uint8* k = SDL_GetKeyboardState(nullptr);
     return (k[SDL_SCANCODE_1] && k[SDL_SCANCODE_D]) || (k[SDL_SCANCODE_2] && k[SDL_SCANCODE_N]);
 }

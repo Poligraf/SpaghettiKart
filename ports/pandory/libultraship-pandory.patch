@@ -2059,6 +2059,32 @@ index 7f0397e2..3105a5fa 100644
      }
  }
  } // namespace Ship
+diff --git a/src/ship/debug/CrashHandler.cpp b/src/ship/debug/CrashHandler.cpp
+index 39d76bee..9e29f913 100644
+--- a/src/ship/debug/CrashHandler.cpp
++++ b/src/ship/debug/CrashHandler.cpp
+@@ -202,8 +202,21 @@ static void ErrorHandler(int sig, siginfo_t* sigInfo, void* data) {
+     exit(1);
+ }
+ 
++#ifdef PANDORY
++extern "C" {
++volatile sig_atomic_t gPandoryStop; // the game's loop ends when it is set
++}
++#endif
+ static void ShutdownHandler(int sig, siginfo_t* sigInfo, void* data) {
++#ifdef PANDORY
++    // exit() here ran the program's destructors beside its threads: it hung or crashed. A second signal does not wait.
++    if (gPandoryStop) {
++        _exit(1);
++    }
++    gPandoryStop = 1;
++#else
+     exit(1);
++#endif
+ }
+ 
+ #elif _WIN32
 diff --git a/src/ship/resource/ResourceManager.cpp b/src/ship/resource/ResourceManager.cpp
 index 45e72f6f..b738c2bf 100644
 --- a/src/ship/resource/ResourceManager.cpp
