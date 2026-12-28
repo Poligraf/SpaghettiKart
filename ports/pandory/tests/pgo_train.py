@@ -27,5 +27,5 @@ def one(r):
     print("ok  " if ok else "FAIL", f"{p} player(s) track {t}: code {rc}, {n} race readings", flush=True); return ok
 if __name__ == "__main__":
     shutil.rmtree(os.path.join(work, "gcda"), ignore_errors=True)
-    with cf.ThreadPoolExecutor(4) as ex: ok = all(list(ex.map(one, RUNS)))   # runs merge their counts into the same files under a lock
+    with cf.ThreadPoolExecutor(int(os.environ.get("TRAIN_JOBS", 4))) as ex: ok = all(list(ex.map(one, RUNS)))   # runs merge their counts into the same files under a lock
     sys.exit(not ok)

@@ -1,6 +1,9 @@
 /* Test shim (LD_PRELOAD, never shipped): scripted cabinet keys, screenshots (PC), and with -DNULL_GL a fake GL for the ARM
    binary under qemu, where SDL's dummy driver has no OpenGL.
-   KEYS="frame:scancode:d;frame:scancode:u;..."  SHOTS="frame,frame"  SHOTDIR=folder  LAST=frame (exit after it)  */
+   KEYS="frame:scancode:d;frame:scancode:u;..."  SHOTS="frame,frame"  SHOTDIR=folder  LAST=frame (exit after it)
+   PICHASH=1 (PC): a hash of every picture shown, and a clock that follows the frames, to compare two builds.
+   PICSAVE=n (PC): picture n as pic-n.ppm in SHOTDIR; PICEVERY=n: every nth picture.
+   PICOUT=fifo / PICIN=fifo (PC): two builds side by side, the second one compares every picture with the first one's.  */
 #define _GNU_SOURCE
 #include <SDL2/SDL.h>
 #include <dlfcn.h>
@@ -39,15 +42,15 @@ void SDL_PumpEvents(void) {
     if (getenv("LAST") && frame > atoi(getenv("LAST"))) { fprintf(stderr, "shim: last frame\n"); fflush(NULL); _exit(0); }
 }
 const Uint8* SDL_GetKeyboardState(int* n) { if (n) *n = SDL_NUM_SCANCODES; return keys; }
-#ifdef NULL_GL
-/* with GLHASH the clock follows the frames: some effects move by real time, which would make every run differ */
+/* with GLHASH or PICHASH the clock follows the frames: some effects move by real time, which would make every run differ */
 #include <time.h>
 #include <sys/syscall.h>
 int clock_gettime(clockid_t c, struct timespec* t) {
-    static int fake = -1; if (fake < 0) fake = getenv("GLHASH") != NULL;
+    static int fake = -1; if (fake < 0) fake = getenv("GLHASH") != NULL || getenv("PICHASH") != NULL;
     if (!fake || c != CLOCK_MONOTONIC) return syscall(SYS_clock_gettime, c, t);
     long long ns = 1000000000ll + frame * 11111111ll; t->tv_sec = ns / 1000000000; t->tv_nsec = ns % 1000000000; return 0;
 }
+#ifdef NULL_GL
 SDL_Window* SDL_CreateWindow(const char* t, int x, int y, int w, int h, Uint32 f) {
     REAL(SDL_Window* (*real)(const char*, int, int, int, int, Uint32), "SDL_CreateWindow");
     return real(t, x, y, w, h, f & ~SDL_WINDOW_OPENGL);
@@ -97,6 +100,33 @@ void glGenRenderbuffers(int n, unsigned* p) { while (n--) *p++ = ids++; }
 extern void glReadPixels(int, int, int, int, unsigned, unsigned, void*);
 void SDL_GL_SwapWindow(SDL_Window* w) {
     REAL(void (*real)(SDL_Window*), "SDL_GL_SwapWindow");
+    static int picture, hash = -1, save, every;
+    if (hash < 0) hash = getenv("PICHASH") != NULL, save = getenv("PICSAVE") ? atoi(getenv("PICSAVE")) : 0, every = getenv("PICEVERY") ? atoi(getenv("PICEVERY")) : 0;
+    picture++;
+    if (hash) {
+        int a, b; SDL_GL_GetDrawableSize(w, &a, &b);
+        static unsigned* p; if (!p) p = malloc(a * b * 4);
+        glReadPixels(0, 0, a, b, 0x1908, 0x1401, p);
+        unsigned long long h = 14695981039346656037ull;
+        for (int i = 0; i < a * b; i++) h = (h ^ (p[i] & 0xFFFFFF)) * 1099511628211ull; /* alpha is not shown */
+        fprintf(stderr, "PIC %d %016llx\n", picture, h);
+        static FILE *out, *in; static unsigned* q;
+        if (picture == 1 && getenv("PICOUT")) out = fopen(getenv("PICOUT"), "wb");
+        if (picture == 1 && getenv("PICIN")) in = fopen(getenv("PICIN"), "rb"), q = malloc(a * b * 4);
+        if (out) fwrite(p, 4, a * b, out);
+        if (in && fread(q, 4, a * b, in) == (size_t)(a * b)) {
+            int most = 0, many = 0; /* the largest difference, and the pixels off by more than 3 of 255 */
+            const unsigned char *x = (void*)p, *y = (void*)q;
+            for (int i = 0; i < a * b * 4; i++) if (i % 4 != 3) { int d = x[i] > y[i] ? x[i] - y[i] : y[i] - x[i]; if (d > most) most = d; many += d > 3; }
+            fprintf(stderr, "CMP %d %d %d\n", picture, most, many);
+        }
+        if (picture == save || (every && picture % every == 0)) {
+            char name[512]; snprintf(name, sizeof name, "%s/pic-%d.ppm", getenv("SHOTDIR") ? getenv("SHOTDIR") : ".", picture);
+            FILE* f = fopen(name, "wb"); fprintf(f, "P6 %d %d 255\n", a, b);
+            for (int y = b - 1; y >= 0; y--) for (int x = 0; x < a; x++) fwrite(p + y * a + x, 1, 3, f);
+            fclose(f);
+        }
+    }
     const char* s = getenv("SHOTS");
     while (s && *s) {
         static int last;

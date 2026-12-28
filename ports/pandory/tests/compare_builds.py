@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
 """Two device test builds side by side under qemu: is what they send to GL identical, and what does a frame cost?
-usage: compare_builds.py hash|time <build A> <build B> <shim-arm.so> <data folder> <work folder> <players:track,...>
+usage: compare_builds.py hash|time <build A> <build B> <shim-arm.so> <data folder[,data folder of B]> <work folder> <players:track,...>
 qemu's times say which build does less work, not what the device's processor makes of it."""
-import concurrent.futures as cf, os, re, shutil, statistics as S, subprocess, sys
-mode = sys.argv[1]; A, B, shim, data, work = map(os.path.abspath, sys.argv[2:7]); PDX = os.environ.get("PDX", "/opt/pandorydx"); END = 3600; TOL = 2e-5   # same textures, same number of values, same sum but for rounding, nothing infinite
+import concurrent.futures as cf, os, re, resource, shutil, statistics as S, subprocess, sys
+mode = sys.argv[1]; A, B, shim = map(os.path.abspath, sys.argv[2:5]); dataA, dataB = ([os.path.abspath(x) for x in sys.argv[5].split(",")] * 2)[:2]; work = os.path.abspath(sys.argv[6]); data = dataA; resource.setrlimit(resource.RLIMIT_CORE, (0, 0)); PDX = os.environ.get("PDX", "/opt/pandorydx"); END = int(os.environ.get("END", 3600)); TOL = 2e-5   # same textures, same number of values, same sum but for rounding, nothing infinite
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); sys.dont_write_bytecode = True; sys.argv[1:5] = [A, shim, data, work]
 import pgo_train
 pgo_train.END = END
 def one(a):
     exe, tag, p, t = a; d = os.path.join(work, f"{mode}-{tag}-{p}p-{t}"); shutil.rmtree(d, ignore_errors=True); os.makedirs(d)
-    for f in ("mk64.o2r", "spaghetti.o2r"): os.symlink(os.path.join(data, f), os.path.join(d, f))
+    for f in ("mk64.o2r", "spaghetti.o2r"): os.symlink(os.path.join(dataB if tag == "b" else dataA, f), os.path.join(d, f))
     env = dict(os.environ, SHIP_HOME=".", SPAGHETTIKART_PACE="0", SPAGHETTIKART_FRAMESKIP="0", SPAGHETTIKART_PROFILE="1", SPAGHETTIKART_AUTODRIVE="1",
                SPAGHETTIKART_TRACK=str(t), KEYS=pgo_train.keys(p), SDL_VIDEODRIVER="dummy", SDL_AUDIODRIVER="disk", SDL_DISKAUDIOFILE="/dev/null")
     if mode == "hash": env["GLHASH"] = "1"
