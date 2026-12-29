@@ -5,6 +5,10 @@ OpenGL ES 2.0 renderer: https://github.com/laclaro/spaghettikart-vero4k
 YOU MUST ADD
   <card>/pandory/spaghettikart/mk64.o2r
   The game data, made on a PC from your own US ROM. It is not in the zip and must not be shared.
+  How: get SpaghettiKart 1.0.0 for Windows or Linux from
+  https://github.com/HarbourMasters/SpaghettiKart/releases , start it and choose your US ROM (.z64,
+  SHA-1 579c48e211ae952530ffc8738709f078d5dd215e). It writes mk64.o2r beside itself: copy that one file.
+  Do not copy its spaghetti.o2r: the one in this zip belongs to this program.
 
 SCREEN
   640x480 (the cabinet's own), and 1280x720.
